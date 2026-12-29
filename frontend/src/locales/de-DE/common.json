@@ -148,7 +148,15 @@
     "sharedToAllDesc": "Wenn aktiviert, erscheint diese Gruppe als „Freigegebene Gruppe“ für alle Benutzer: Angemeldete Benutzer sehen sie vollständig, Gäste nur öffentliche Einträge. Nur Admins können sie pflegen.",
     "accessCodeProtect": "Zugangscode-Schutz (Gruppe ausblenden)",
     "accessCodeProtectDescOn": "Wenn aktiviert, wird diese Gruppe ausgeblendet. Klicke dreimal auf den Seitentitel und gib den Zugangscode ein, um sie zu entsperren und einzublenden.",
-    "accessCodeProtectDescOff": "Noch kein globaler Zugangscode festgelegt: Der Admin sollte den Seitentitel 3-mal antippen, um einen festzulegen."
+    "accessCodeProtectDescOff": "Noch kein globaler Zugangscode festgelegt: Der Admin sollte den Seitentitel 3-mal antippen, um einen festzulegen.",
+    "mobileLayout": "Mobiles Layout",
+    "mobileLayoutDesc": "Nur auf dem Handy, Desktop unverändert",
+    "mobileColumns": "Mobile Spalten",
+    "auto": "Auto",
+    "mobileGap": "Mobiler Abstand",
+    "mobileCardSize": "Mobile Kartenhöhe",
+    "mobileIconSize": "Mobile Symbolgröße",
+    "resetAuto": "Auf Auto zurücksetzen"
   },
   "edit": {
     "addBookmark": "Neues Element hinzufügen",

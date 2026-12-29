@@ -3,8 +3,10 @@ package handlers
 import (
 	"crypto"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,7 +22,11 @@ import (
 	socketio "github.com/googollee/go-socket.io"
 )
 
-// WeatherPayload defines the structure for socket events
+// WeatherPayload defines the structure for socket events.
+// 同时是 POST /api/weather 的请求体结构（H8：私钥走 body 而非 query，
+// 避免进浏览器历史与反代日志）。字段名与旧 query 参数一致：
+// city/source/key/projectId/keyId/privateKey；另接受 appConfig 同名字段
+// amapKey/qweatherProjectId/qweatherKeyId/qweatherPrivateKey 作为别名。
 type WeatherPayload struct {
 	City       string `json:"city"`
 	Source     string `json:"source"`
@@ -28,6 +34,28 @@ type WeatherPayload struct {
 	ProjectId  string `json:"projectId"`
 	KeyId      string `json:"keyId"`
 	PrivateKey string `json:"privateKey"`
+	// 别名（仅 POST body 解析时合并，body 显式字段优先）
+	AmapKey            string `json:"amapKey,omitempty"`
+	QWeatherProjectID  string `json:"qweatherProjectId,omitempty"`
+	QWeatherKeyID      string `json:"qweatherKeyId,omitempty"`
+	QWeatherPrivateKey string `json:"qweatherPrivateKey,omitempty"`
+}
+
+// applyAliases 把别名字段并入主字段（主字段为空时才用别名）。
+func (p *WeatherPayload) applyAliases() {
+	if p.Key == "" {
+		p.Key = p.AmapKey
+	}
+	if p.ProjectId == "" {
+		p.ProjectId = p.QWeatherProjectID
+	}
+	if p.KeyId == "" {
+		p.KeyId = p.QWeatherKeyID
+	}
+	if p.PrivateKey == "" {
+		p.PrivateKey = p.QWeatherPrivateKey
+	}
+	p.AmapKey, p.QWeatherProjectID, p.QWeatherKeyID, p.QWeatherPrivateKey = "", "", "", ""
 }
 
 type WeatherData struct {
@@ -136,6 +164,10 @@ func BindWeatherHandlers(server *socketio.Server) {
 			go refreshWeatherAsync(server, payload)
 			return
 		}
+		if !allowSocketFetch(s.RemoteAddr().String()) {
+			s.Emit("weather:error", gin.H{"city": payload.City, "error": "rate limited"})
+			return
+		}
 		data, err := fetchWeatherFromSource(payload)
 		if err != nil {
 			_ = sharedWidgetCache.MarkStatus(widgetCacheKindWeather, cacheKey, "error")
@@ -166,12 +198,31 @@ func WarmWeatherCache(payloads []WeatherPayload) {
 }
 
 func GetWeather(c *gin.Context) {
-	city := c.Query("city")
-	source := c.Query("source")
-	key := c.Query("key")
-	projectId := c.Query("projectId")
-	keyId := c.Query("keyId")
-	privateKey := c.Query("privateKey")
+	// H8：优先 POST body（私钥不进 URL/日志），GET query 保留兼容旧前端；
+	// body 中非空字段覆盖 query 同名字段。
+	var body WeatherPayload
+	if c.Request != nil && c.Request.Method == http.MethodPost {
+		if c.Request.Body != nil {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid JSON body"})
+			return
+		}
+		body.applyAliases()
+	}
+	pick := func(bodyVal, queryVal string) string {
+		if strings.TrimSpace(bodyVal) != "" {
+			return bodyVal
+		}
+		return queryVal
+	}
+	city := pick(body.City, c.Query("city"))
+	source := pick(body.Source, c.Query("source"))
+	key := pick(body.Key, c.Query("key"))
+	projectId := pick(body.ProjectId, c.Query("projectId"))
+	keyId := pick(body.KeyId, c.Query("keyId"))
+	privateKey := pick(body.PrivateKey, c.Query("privateKey"))
 
 	if city == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "City is required"})
@@ -230,6 +281,33 @@ func GetAmapWeather(c *gin.Context) {
 	city := c.Query("city")
 	key := c.Query("key")
 	extensions := c.Query("extensions")
+	// POST body {city,key,extensions} 优先，key 不进 URL（H8 同原则）
+	if c.Request != nil && c.Request.Method == http.MethodPost {
+		var body struct {
+			City       string `json:"city"`
+			Key        string `json:"key"`
+			AmapKey    string `json:"amapKey"`
+			Extensions string `json:"extensions"`
+		}
+		if c.Request.Body != nil {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"status": "0", "info": "Invalid JSON body"})
+			return
+		}
+		if body.City != "" {
+			city = body.City
+		}
+		if body.Key != "" {
+			key = body.Key
+		} else if body.AmapKey != "" {
+			key = body.AmapKey
+		}
+		if body.Extensions != "" {
+			extensions = body.Extensions
+		}
+	}
 	if extensions == "" {
 		extensions = "base"
 	}
@@ -238,7 +316,7 @@ func GetAmapWeather(c *gin.Context) {
 		return
 	}
 
-	cacheKey := city + "|" + key + "|" + extensions
+	cacheKey := city + "|" + hashSecretForCacheKey(key) + "|" + extensions
 	amapRawMutex.RLock()
 	if item, ok := amapRawCache[cacheKey]; ok {
 		if time.Since(item.Timestamp) < 2*time.Hour {
@@ -271,14 +349,18 @@ func GetAmapWeather(c *gin.Context) {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
+	if err != nil || len(body) > 2<<20 {
 		c.JSON(http.StatusBadGateway, gin.H{"status": "0", "info": "Failed to read Amap API response"})
 		return
 	}
 
 	if resp.StatusCode == http.StatusOK {
 		amapRawMutex.Lock()
+		if len(amapRawCache) >= 200 {
+			// 简单上限：满时清空重建，避免未授权任意 city 增殖内存
+			amapRawCache = make(map[string]cachedAmapResponse)
+		}
 		amapRawCache[cacheKey] = cachedAmapResponse{
 			Body:        body,
 			Timestamp:   time.Now(),
@@ -295,9 +377,59 @@ func GetAmapWeather(c *gin.Context) {
 	_, _ = c.Writer.Write(body)
 }
 
-// ProxyAmapIP proxies requests to Amap IP API
+// ProxyAmapIP proxies requests to Amap IP API。
+// POST body {"key":"..."}（或 amapKey）优先，key 由服务端拼到上游请求，
+// 不出现在本服务的 URL/日志中；GET query 保留兼容。
 func ProxyAmapIP(c *gin.Context) {
 	targetURL := "https://restapi.amap.com/v3/ip"
+	if c.Request != nil && c.Request.Method == http.MethodPost {
+		var body struct {
+			Key     string `json:"key"`
+			AmapKey string `json:"amapKey"`
+		}
+		if c.Request.Body != nil {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"status": "0", "info": "Invalid JSON body"})
+			return
+		}
+		key := body.Key
+		if key == "" {
+			key = body.AmapKey
+		}
+		if key == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"status": "0", "info": "Key is required"})
+			return
+		}
+		// 直接构造上游请求，不复用 proxyRequest 的 query 透传
+		req, err := http.NewRequest(http.MethodGet, targetURL+"?key="+url.QueryEscape(key), nil)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"status": "0", "info": "Failed to create request"})
+			return
+		}
+		client, err := getSharedProxyClient()
+		if err != nil {
+			client = newSafeHTTPClient(10 * time.Second)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"status": "0", "info": "Failed to connect to Amap API"})
+			return
+		}
+		defer resp.Body.Close()
+		bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+		if err != nil || len(bodyBytes) > 1<<20 {
+			c.JSON(http.StatusBadGateway, gin.H{"status": "0", "info": "Failed to read Amap API response"})
+			return
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != "" {
+			c.Header("Content-Type", ct)
+		}
+		c.Status(resp.StatusCode)
+		_, _ = c.Writer.Write(bodyBytes)
+		return
+	}
 	proxyRequest(c, targetURL)
 }
 
@@ -343,11 +475,12 @@ func proxyRequest(c *gin.Context, targetURL string) {
 	}
 	c.Status(resp.StatusCode)
 
-	// Copy response body
-	io.Copy(c.Writer, resp.Body)
+	// Copy response body（限大小，防上游无限流）
+	_, _ = io.Copy(c.Writer, io.LimitReader(resp.Body, 2<<20))
 }
 
 func normalizeWeatherPayload(p WeatherPayload) WeatherPayload {
+	p.applyAliases()
 	p.City = strings.TrimSpace(p.City)
 	p.Source = strings.TrimSpace(strings.ToLower(p.Source))
 	p.Key = strings.TrimSpace(p.Key)
@@ -385,9 +518,20 @@ func buildGeocodingCandidates(city string) []string {
 	return unique
 }
 
+// buildWeatherCacheKey H8：缓存键只含密钥的 SHA-256 哈希，
+// 明文 amapKey/qweatherPrivateKey 不再落盘进 widget_cache.json。
+// 城市/来源非敏感，保留明文便于排查。v2: 前缀供加载时识别旧键清理。
 func buildWeatherCacheKey(p WeatherPayload) string {
 	p = normalizeWeatherPayload(p)
-	return strings.Join([]string{p.City, p.Source, p.Key, p.ProjectId, p.KeyId, p.PrivateKey}, "|")
+	secretSum := sha256.Sum256([]byte(strings.Join(
+		[]string{p.Key, p.ProjectId, p.KeyId, p.PrivateKey}, "\x00")))
+	return "v2:" + p.City + "|" + p.Source + "|" + hex.EncodeToString(secretSum[:])
+}
+
+// hashSecretForCacheKey 给其它含密钥的内存缓存键做哈希（如 amap 原始响应缓存）。
+func hashSecretForCacheKey(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(sum[:])
 }
 
 func weatherTTL(p WeatherPayload) time.Duration {
@@ -447,10 +591,10 @@ type QWeatherGeoResponse struct {
 }
 
 type QWeatherNowResponse struct {
-	Code     string `json:"code"`
-	Now      struct {
-		Temp string `json:"temp"`
-		Text string `json:"text"`
+	Code string `json:"code"`
+	Now  struct {
+		Temp     string `json:"temp"`
+		Text     string `json:"text"`
 		Humidity string `json:"humidity"`
 	} `json:"now"`
 }
@@ -458,7 +602,7 @@ type QWeatherNowResponse struct {
 type QWeatherDailyResponse struct {
 	Code  string `json:"code"`
 	Daily []struct {
-		FxDate string `json:"fxDate"`
+		FxDate  string `json:"fxDate"`
 		TempMin string `json:"tempMin"`
 		TempMax string `json:"tempMax"`
 		TextDay string `json:"textDay"`
@@ -869,7 +1013,7 @@ func fetchAmap(city, key string) (*WeatherData, error) {
 	// We need two calls: base (live) and all (forecast)
 
 	// 1. Get Live Weather
-	liveURL := fmt.Sprintf("https://restapi.amap.com/v3/weather/weatherInfo?city=%s&key=%s&extensions=base", url.QueryEscape(city), key)
+	liveURL := fmt.Sprintf("https://restapi.amap.com/v3/weather/weatherInfo?city=%s&key=%s&extensions=base", url.QueryEscape(city), url.QueryEscape(key))
 	client, err := getSharedProxyClient()
 	if err != nil {
 		client = newSafeHTTPClient(10 * time.Second)
@@ -886,7 +1030,7 @@ func fetchAmap(city, key string) (*WeatherData, error) {
 	json.Unmarshal(bodyLive, &amapLive)
 
 	// 2. Get Forecast
-	forecastURL := fmt.Sprintf("https://restapi.amap.com/v3/weather/weatherInfo?city=%s&key=%s&extensions=all", url.QueryEscape(city), key)
+	forecastURL := fmt.Sprintf("https://restapi.amap.com/v3/weather/weatherInfo?city=%s&key=%s&extensions=all", url.QueryEscape(city), url.QueryEscape(key))
 	respForecast, err := client.Get(forecastURL)
 	if err != nil {
 		return nil, err

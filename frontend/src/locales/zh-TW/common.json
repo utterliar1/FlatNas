@@ -148,7 +148,15 @@
     "sharedToAllDesc": "開啟後該分組作為「共享分組」呈現給所有使用者：登入使用者可完整檢視，未登入訪客僅見公開項目。僅管理員可維護。",
     "accessCodeProtect": "訪問碼保護（隱藏分組）",
     "accessCodeProtectDescOn": "開啟後該分組被隱藏，需連點頁面標題 3 次並輸入訪問碼解鎖後才顯示。",
-    "accessCodeProtectDescOff": "尚未設定全域訪問碼：請由管理員連點頁面標題 3 次進行設定。"
+    "accessCodeProtectDescOff": "尚未設定全域訪問碼：請由管理員連點頁面標題 3 次進行設定。",
+    "mobileLayout": "移動端佈局",
+    "mobileLayoutDesc": "僅手機端生效，不影響桌面排版",
+    "mobileColumns": "移動端欄數",
+    "auto": "自動",
+    "mobileGap": "移動端間距",
+    "mobileCardSize": "移動端卡片高度",
+    "mobileIconSize": "移動端圖標大小",
+    "resetAuto": "恢復自動"
   },
   "edit": {
     "addBookmark": "新增項目",

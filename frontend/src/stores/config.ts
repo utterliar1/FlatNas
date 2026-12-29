@@ -158,6 +158,7 @@ export const useConfigStore = defineStore("config", () => {
 
   const systemConfig = ref<SystemConfig>({
     authMode: "single",
+    allowRegister: false,
   });
 
   const lockServerSync = () => {

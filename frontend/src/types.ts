@@ -66,6 +66,11 @@ export interface NavGroup {
   minWidth?: number;
   height?: number;
   iconSize?: number;
+  // Mobile-only overrides (never affect desktop layout; absent = auto)
+  mobileColumns?: number;
+  mobileGridGap?: number;
+  mobileCardSize?: number;
+  mobileIconSize?: number;
 }
 
 export interface CustomScript {
@@ -206,6 +211,8 @@ export interface SystemConfig {
   accessUnlockTTL?: number;
   // 当前请求是否已解锁（服务端依据解锁 Cookie 实时判定）
   accessUnlocked?: boolean;
+  // 是否开放自助注册：缺省/false = 关闭（以后端为准，前端仅据此隐藏入口）
+  allowRegister?: boolean;
 }
 
 export interface WidgetConfig {

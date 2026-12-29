@@ -18,20 +18,32 @@ func isSupportedMusicFile(name string) bool {
 
 // UploadMusic handles music file uploads
 func UploadMusic(c *gin.Context) {
-	form, err := c.MultipartForm()
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request"})
-		return
-	}
-
-	files := form.File["files"]
-	var count int
-	var errors []string
 	username := c.GetString("username")
 	if username == "" {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
 		return
 	}
+	// H10：请求体硬上限（防 multipart 校验前全量落盘）+ 单次文件数上限
+	if !limitMultipartBody(c, 1<<30) {
+		return
+	}
+	form, err := c.MultipartForm()
+	if err != nil {
+		if isMultipartTooLarge(err) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Upload request is too large"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request"})
+		return
+	}
+
+	files := form.File["files"]
+	if len(files) > maxUploadFilesPerRequest {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Too many files in one request"})
+		return
+	}
+	var count int
+	var errors []string
 
 	assetMetaMu.Lock()
 	store, metaErr := loadAssetMetaStoreUnlocked()
@@ -52,6 +64,19 @@ func UploadMusic(c *gin.Context) {
 
 		if file.Size > maxMusicUploadBytes {
 			errors = append(errors, fmt.Sprintf("%s: file too large (max %d MB)", filename, maxMusicUploadBytes>>20))
+			continue
+		}
+
+		// 同名覆盖他人文件并改 owner 是越权：非管理员只能覆盖自己的
+		if existing, ok := store.Music[normalizeAssetKey(filename)]; ok && username != "admin" &&
+			existing.Owner != nil && strings.TrimSpace(*existing.Owner) != "" &&
+			strings.TrimSpace(*existing.Owner) != username {
+			errors = append(errors, fmt.Sprintf("%s: file belongs to another user", filename))
+			continue
+		}
+		// H10 总量配额（逐文件检查，含本批已保存的）
+		if !checkAssetQuota(store.Music, config.MusicDir, username, 1, file.Size, maxMusicFilesPerUser, maxMusicBytesPerUser) {
+			errors = append(errors, fmt.Sprintf("%s: music storage quota exceeded", filename))
 			continue
 		}
 

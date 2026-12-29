@@ -167,7 +167,7 @@
     "positiveInteger": "僅支援正整數",
     "invalidValue": "數值無效",
     "latencyRange": "範圍需在 20-30000 ms",
-    "passwordMin": "密碼至少4位",
+    "passwordMin": "密碼至少8位",
     "enterPassword": "請輸入密碼",
     "enterUsernamePassword": "請輸入使用者名稱和密碼",
     "enterKey": "請輸入金鑰"
@@ -207,6 +207,8 @@
     "confirmResetInit": "請輸入密碼以確認恢復初始化",
     "confirmSaveDefault": "請輸入密碼以確認儲存預設範本",
     "importSuccess": "匯入成功！",
+    "importExecutableConfirm": "警告：匯入檔案包含可執行內容（{types}），如自訂 JS、元件指令碼或不安全連結。\n\n點「確定」保留這些指令碼匯入（自訂 JS 免責聲明將被重設，需重新同意後才會執行）；點「取消」剝離全部可執行內容後繼續匯入。僅當你完全信任該檔案來源時才保留。",
+    "exportSecretsRedacted": "匯出備份將預設去敏：天氣私鑰、高德 Key、和風 Token、音樂帳號密碼/Token 等密鑰不會寫入備份檔案，恢復備份後需重新填寫。繼續匯出？",
     "importFailed": "匯入失敗，請檢查檔案格式是否為 JSON。",
     "licenseSuccess": "金鑰匯入成功，限制已解除",
     "licenseFailed": "匯入失敗",

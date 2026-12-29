@@ -5,7 +5,7 @@ import { useI18n } from "vue-i18n";
 import { useStorage } from "@vueuse/core";
 import type { WidgetConfig, BookmarkItem, BookmarkCategory } from "@/types";
 import { useMainStore } from "../stores/main";
-import { isInternalDomain, processSecurityUrl } from "../utils/security";
+import { isInternalDomain, processSecurityUrl, safeHref, openSafeUrl } from "../utils/security";
 import { parseBookmarks } from "../utils/bookmark";
 import OverlayMotion from "@/components/base/OverlayMotion.vue";
 import { VueDraggable } from "vue-draggable-plus";
@@ -338,7 +338,7 @@ const deleteItem = async (catId: string, linkId?: string) => {
 };
 
 const openUrl = (url: string) => {
-  if (!url) return;
+  if (!url || !safeHref(url)) return;
 
   // Security Rule: Intercept unlogged users
   if (!store.isLogged) {
@@ -351,7 +351,7 @@ const openUrl = (url: string) => {
     return;
   }
 
-  window.open(url, "_blank");
+  openSafeUrl(url);
 };
 
 const handleScrollIsolation = (e: WheelEvent) => {

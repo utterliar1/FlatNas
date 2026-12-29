@@ -167,7 +167,7 @@
     "positiveInteger": "Solo se permiten enteros positivos",
     "invalidValue": "Valor inválido",
     "latencyRange": "El rango debe ser 20-30000 ms",
-    "passwordMin": "La contraseña debe tener al menos 4 caracteres",
+    "passwordMin": "La contraseña debe tener al menos 8 caracteres",
     "enterPassword": "Por favor ingrese la contraseña",
     "enterUsernamePassword": "Por favor ingrese nombre de usuario y contraseña",
     "enterKey": "Por favor ingrese la clave"
@@ -207,6 +207,8 @@
     "confirmResetInit": "Ingrese la contraseña para confirmar el restablecimiento de fábrica",
     "confirmSaveDefault": "Ingrese la contraseña para guardar como plantilla predeterminada",
     "importSuccess": "¡Importación exitosa!",
+    "importExecutableConfirm": "Advertencia: el archivo de importación contiene contenido ejecutable ({types}), como JS personalizado, scripts de widgets o enlaces no seguros.\n\nAceptar conserva estos scripts (el aviso de JS personalizado se restablecerá y deberá aceptarse de nuevo antes de ejecutarse); Cancelar elimina todo el contenido ejecutable y continúa la importación. Consérvalos solo si confías plenamente en el origen del archivo.",
+    "exportSecretsRedacted": "La copia exportada se redacta por defecto: secretos como la clave privada del tiempo, la clave de AMap, el token de QWeather y la contraseña/token de la cuenta de música no se escriben en el archivo y deberán volver a introducirse tras restaurar. ¿Continuar con la exportación?",
     "importFailed": "Error en la importación. Verifique que el formato del archivo sea JSON.",
     "licenseSuccess": "Clave de licencia importada, restricciones eliminadas",
     "licenseFailed": "Error en la importación",

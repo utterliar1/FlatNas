@@ -100,6 +100,7 @@ func sanitizedSystemConfig(c *gin.Context, cfg models.SystemConfig) gin.H {
 		"hasAccessCode":   strings.TrimSpace(cfg.AccessCode) != "",
 		"accessUnlockTTL": normalizeUnlockTTL(cfg.AccessUnlockTTL),
 		"accessUnlocked":  accessProtectionActive() && requestUnlocked(c),
+		"allowRegister":   cfg.AllowRegister,
 	}
 }
 
@@ -174,10 +175,15 @@ func requestIsSecure(c *gin.Context) bool {
 	return false
 }
 
-// clientRateKey 返回用于限流的客户端标识：直接取 TCP 连接的对端地址（RemoteAddr）。
-// 相对 c.ClientIP()，它不依赖可被伪造的 X-Forwarded-For / X-Real-IP，攻击者无法
-// 通过轮换伪造头绕过访问码暴力枚举限流。
+// clientRateKey 返回用于限流的客户端标识。
+// 使用 c.ClientIP()：main 中已通过 SetTrustedProxies 只信任回环/私网代理，
+// 公网直连者伪造的 X-Forwarded-For 会被忽略，无法轮换伪造头绕过限流；
+// 经同网桥反代（lucky）转发时则能拿到真实客户端 IP，避免所有访客
+// 共享反代 IP 的全局限流桶（旧实现用 RemoteAddr，刷满即可锁死站长本人）。
 func clientRateKey(c *gin.Context) string {
+	if ip := strings.TrimSpace(c.ClientIP()); ip != "" {
+		return ip
+	}
 	addr := strings.TrimSpace(c.Request.RemoteAddr)
 	if addr == "" {
 		return "unknown"

@@ -99,6 +99,82 @@ func trimBasePath(basePath, reqPath string) string {
 	return reqPath
 }
 
+// defaultTrustedProxies 默认只信任回环与私网/链路本地代理（如同网桥上的 lucky 反代、
+// 局域网反代、Tailscale 网段）。公网直连时对端是公网 IP，不在信任列表内，
+// 其伪造的 X-Forwarded-For / X-Real-IP 会被 Gin 忽略，限流无法靠轮换伪造头绕过；
+// 经 lucky 转发时对端是私网地址，Gin 会从 XFF 链中取真实客户端 IP 供限流使用。
+// 可用环境变量 TRUSTED_PROXIES 覆盖（逗号分隔 CIDR/IP；设为 "none" 表示不信任任何代理）。
+// 注意：局域网内设备本身落在私网段内，直连时仍可伪造 XFF——这是「信任私网反代」的
+// 固有取舍，公网面已封堵；如需更严，可用 TRUSTED_PROXIES 收窄到反代容器所在网段。
+var defaultTrustedProxies = []string{
+	"127.0.0.0/8",
+	"::1/128",
+	"10.0.0.0/8",
+	"172.16.0.0/12",
+	"192.168.0.0/16",
+	"100.64.0.0/10",
+	"fc00::/7",
+	"fe80::/10",
+}
+
+func trustedProxiesFromEnv() []string {
+	raw := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES"))
+	if raw == "" {
+		return defaultTrustedProxies
+	}
+	if strings.EqualFold(raw, "none") {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func configureTrustedProxies(r *gin.Engine) {
+	if err := r.SetTrustedProxies(trustedProxiesFromEnv()); err != nil {
+		log.Printf("SetTrustedProxies failed, falling back to trusting no proxies: %v", err)
+		_ = r.SetTrustedProxies(nil)
+	}
+}
+
+// resolvePublicFile 把请求路径解析为 PublicDir 内的文件路径。
+// 安全要求（H1 路径穿越修复）：
+//   - 拒绝任何 ".." 路径段（含反斜杠分隔的变体，兼容 Windows 构建）；
+//     URL 中的 %2e%2e、%2f 等编码在进入这里之前已被 net/url 解码进 URL.Path。
+//   - Join 后做 Clean + 前缀校验，拼接结果必须仍位于 PublicDir 内
+//     （与 handlers.ServeOwnedAsset / userFilePath 的既有写法一致）。
+//   - 若目标存在且为符号链接，解析真实路径后再校验一次，防止链接逃逸。
+//
+// 返回 ok=false 表示路径非法（穿越尝试），调用方应直接 404，不要走 SPA 回退。
+func resolvePublicFile(publicDir, reqPath string) (string, bool) {
+	if strings.Contains(reqPath, "\x00") {
+		return "", false
+	}
+	for _, seg := range strings.FieldsFunc(reqPath, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return "", false
+		}
+	}
+	root := filepath.Clean(publicDir)
+	candidate := filepath.Clean(filepath.Join(root, filepath.FromSlash(reqPath)))
+	if candidate != root && !strings.HasPrefix(candidate, root+string(os.PathSeparator)) {
+		return "", false
+	}
+	if realRoot, err := filepath.EvalSymlinks(root); err == nil {
+		if realCandidate, err := filepath.EvalSymlinks(candidate); err == nil {
+			if realCandidate != realRoot && !strings.HasPrefix(realCandidate, realRoot+string(os.PathSeparator)) {
+				return "", false
+			}
+			candidate = realCandidate
+		}
+	}
+	return candidate, true
+}
+
 func main() {
 	fmt.Println("Backend process started")
 	gin.SetMode(gin.ReleaseMode)
@@ -112,6 +188,7 @@ func main() {
 	handlers.NewWeatherPoller().Start()
 
 	r := gin.New()
+	configureTrustedProxies(r)
 	r.Use(func(c *gin.Context) {
 		c.Next()
 	})
@@ -281,8 +358,13 @@ func main() {
 			return
 		}
 
-		// Check if file exists in PublicDir
-		filePath := filepath.Join(config.PublicDir, reqPath)
+		// Check if file exists in PublicDir（H1：先做路径穿越校验，非法路径直接 404）
+		filePath, ok := resolvePublicFile(config.PublicDir, reqPath)
+		if !ok {
+			c.Status(http.StatusNotFound)
+			c.Abort()
+			return
+		}
 		info, err := os.Stat(filePath)
 		if err == nil && !info.IsDir() {
 			c.File(filePath)
@@ -329,28 +411,32 @@ func main() {
 		api.GET("/data", middleware.OptionalAuthMiddleware(), handlers.GetData)
 		api.GET("/version", middleware.OptionalAuthMiddleware(), handlers.GetVersion)
 		api.GET("/system-config", handlers.GetSystemConfig)
-		api.GET("/ip", handlers.GetIP) // Added GetIP
-		api.GET("/hot", handlers.GetHot)
-		api.GET("/rss", handlers.GetRss)
-		api.GET("/rss/meta", handlers.GetRssMeta)
-		api.GET("/weather", handlers.GetWeather)                                                   // Added Weather
+		api.GET("/ip", middleware.OptionalAuthMiddleware(), middleware.PublicFetchRateLimit(), handlers.GetIP)
+		api.GET("/hot", middleware.OptionalAuthMiddleware(), middleware.PublicFetchRateLimit(), handlers.GetHot)
+		api.GET("/rss", middleware.OptionalAuthMiddleware(), middleware.PublicFetchRateLimit(), handlers.GetRss)
+		api.GET("/rss/meta", middleware.OptionalAuthMiddleware(), middleware.PublicFetchRateLimit(), handlers.GetRssMeta)
+		api.GET("/weather", middleware.OptionalAuthMiddleware(), middleware.PublicFetchRateLimit(), handlers.GetWeather)
+		// H8：POST body 传天气私钥（字段 city/source/key/projectId/keyId/privateKey），GET 保留兼容
+		api.POST("/weather", middleware.OptionalAuthMiddleware(), middleware.PublicFetchRateLimit(), handlers.GetWeather)
 		api.GET("/custom-scripts", middleware.OptionalAuthMiddleware(), handlers.GetCustomScripts) // Added Custom Scripts
 		api.GET("/config/proxy-status", handlers.GetProxyStatus)
 		api.GET("/widgets/:id", middleware.OptionalAuthMiddleware(), handlers.GetWidget) // Added Widget Data
 		api.GET("/memo/:id", middleware.AuthMiddleware(), handlers.GetMemo)
 
 		// Icon Routes
-		api.GET("/ali-icons", handlers.GetAliIcons)
-		api.GET("/get-icon-base64", handlers.GetIconBase64)
-		api.POST("/icon-cache", handlers.CacheIcon)
+		api.GET("/ali-icons", middleware.OptionalAuthMiddleware(), middleware.PublicFetchRateLimit(), handlers.GetAliIcons)
+		api.GET("/get-icon-base64", middleware.OptionalAuthMiddleware(), middleware.PublicFetchRateLimit(), handlers.GetIconBase64)
+		api.POST("/icon-cache", middleware.OptionalAuthMiddleware(), middleware.IconCacheRateLimit(), handlers.CacheIcon)
 
 		// Amap Proxy Routes
-		api.GET("/amap/weather", handlers.GetAmapWeather)
-		api.GET("/amap/ip", handlers.ProxyAmapIP)
+		api.GET("/amap/weather", middleware.OptionalAuthMiddleware(), middleware.PublicFetchRateLimit(), handlers.GetAmapWeather)
+		api.POST("/amap/weather", middleware.OptionalAuthMiddleware(), middleware.PublicFetchRateLimit(), handlers.GetAmapWeather)
+		api.GET("/amap/ip", middleware.OptionalAuthMiddleware(), middleware.PublicFetchRateLimit(), handlers.ProxyAmapIP)
+		api.POST("/amap/ip", middleware.OptionalAuthMiddleware(), middleware.PublicFetchRateLimit(), handlers.ProxyAmapIP)
 
 		api.GET("/ping", middleware.OptionalAuthMiddleware(), middleware.PingRateLimit(), handlers.Ping) // Hardened: input validation + rate limit
 		api.GET("/rtt", handlers.RTT)                                                                    // Added RTT for frontend latency check
-		api.POST("/visitor/track", handlers.TrackVisitor)                                                // Public endpoint
+		api.POST("/visitor/track", middleware.OptionalAuthMiddleware(), middleware.VisitorRateLimit(), handlers.TrackVisitor)
 		api.GET("/transfer/file/:filename", middleware.OptionalAuthMiddleware(), handlers.ServeFile)
 		api.GET("/transfer/thumb/:filename/:size", middleware.OptionalAuthMiddleware(), handlers.ServeThumb)
 		api.GET("/music-list", handlers.GetMusicList) // Added Music List
@@ -366,6 +452,7 @@ func main() {
 			authorized.POST("/admin/users", handlers.AddUser)
 			authorized.DELETE("/admin/users/:usr", handlers.DeleteUser)
 			authorized.POST("/admin/license", handlers.UploadLicense)
+			authorized.POST("/admin/icon-cache/cleanup", handlers.CleanUnusedIconCache) // 图标缓存回收，body {"dryRun":bool}
 
 			authorized.POST("/save", handlers.SaveData) // Added SaveData
 			authorized.PUT("/memo/:id", handlers.SaveMemo)

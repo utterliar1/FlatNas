@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useMainStore } from "../stores/main";
+import { sanitizeSvg } from "../utils/security";
 
 // 生成唯一ID，避免多个组件实例间clipPath冲突
 const uid = Math.random().toString(36).slice(2, 9);
@@ -40,7 +41,13 @@ const isImg = computed(() => {
 
 const finalIcon = computed(() => {
   const icon = props.icon || "";
+  if (icon.trim().startsWith("<svg")) {
+    // 内联 SVG 图标可能来自导入配置/共享分组，渲染前按 svg profile 净化
+    return sanitizeSvg(icon);
+  }
   if (isImg.value) {
+    // 图片 href 只允许 http(s)/data:image/blob/相对路径，拦截 javascript: 等
+    if (/^\s*(javascript|vbscript|data\s*:\s*(?!image\/))/i.test(icon)) return "";
     return store.getAssetUrl(icon);
   }
   return icon;

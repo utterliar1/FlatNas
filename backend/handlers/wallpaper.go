@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"flatnasgo-backend/config"
 	"fmt"
 	"io"
@@ -184,6 +185,63 @@ const maxWallpaperUploadBytes = 20 << 20 // 20 MB
 // maxMusicUploadBytes 单个音乐文件大小上限。
 const maxMusicUploadBytes = 200 << 20 // 200 MB
 
+// --- H10：音乐/壁纸配额 ---
+// 单文件上限已有（音乐 200MB/壁纸 20MB），但文件数与总量无上限。
+// 按 asset_meta 的 owner 统计每用户用量（无主存量文件不计入任何人），
+// admin 放宽 5 倍。变量形式便于测试调整。
+var (
+	maxMusicFilesPerUser     = 500
+	maxMusicBytesPerUser     = int64(5 << 30)
+	maxWallpaperFilesPerUser = 500
+	maxWallpaperBytesPerUser = int64(2 << 30)
+	maxUploadFilesPerRequest = 20
+)
+
+func assetQuotaFor(username string, maxFiles int, maxBytes int64) (int, int64) {
+	if username == "admin" {
+		return maxFiles * 5, maxBytes * 5
+	}
+	return maxFiles, maxBytes
+}
+
+// assetUsage 统计某用户在某资产目录下的文件数与总字节（按 meta owner）。
+func assetUsage(meta map[string]assetMetaEntry, dir, username string) (count int, totalBytes int64) {
+	for name, entry := range meta {
+		if entry.Owner == nil || strings.TrimSpace(*entry.Owner) != username {
+			continue
+		}
+		count++
+		if info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(name))); err == nil && !info.IsDir() {
+			totalBytes += info.Size()
+		}
+	}
+	return count, totalBytes
+}
+
+func checkAssetQuota(meta map[string]assetMetaEntry, dir, username string, incomingFiles int, incomingBytes int64, maxFiles int, maxBytes int64) bool {
+	limitFiles, limitBytes := assetQuotaFor(username, maxFiles, maxBytes)
+	count, used := assetUsage(meta, dir, username)
+	return count+incomingFiles <= limitFiles && used+incomingBytes <= limitBytes
+}
+
+// limitMultipartBody 给 multipart 请求体设硬上限，防校验前全量落盘填满磁盘。
+// 返回 false 表示已响应错误。
+func limitMultipartBody(c *gin.Context, maxBytes int64) bool {
+	if c.Request != nil && c.Request.Body != nil {
+		if c.Request.ContentLength > maxBytes {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Upload request is too large"})
+			return false
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
+	}
+	return true
+}
+
+func isMultipartTooLarge(err error) bool {
+	var maxErr *http.MaxBytesError
+	return errors.As(err, &maxErr)
+}
+
 func syncWallpaperMetaWithDir(store map[string]assetMetaEntry, dir string) (bool, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -323,6 +381,21 @@ func FetchWallpaper(c *gin.Context) {
 		username = u.(string)
 	}
 
+	// H10 壁纸配额（文件数先查，字节数下载后复查）
+	assetMetaMu.Lock()
+	quotaStore, quotaErr := loadAssetMetaStoreUnlocked()
+	assetMetaMu.Unlock()
+	if quotaErr == nil {
+		meta := quotaStore.Backgrounds
+		if req.Type == "mobile" {
+			meta = quotaStore.MobileBackgrounds
+		}
+		if !checkAssetQuota(meta, targetDir, username, 1, 0, maxWallpaperFilesPerUser, maxWallpaperBytesPerUser) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Wallpaper storage quota exceeded"})
+			return
+		}
+	}
+
 	filename := fmt.Sprintf("%s_%s_%d%s", prefix, username, time.Now().UnixMilli(), ext)
 	outPath := filepath.Join(targetDir, filename)
 
@@ -343,6 +416,18 @@ func FetchWallpaper(c *gin.Context) {
 		_ = os.Remove(outPath)
 		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Image exceeds size limit"})
 		return
+	}
+	out.Close()
+	if quotaErr == nil {
+		meta := quotaStore.Backgrounds
+		if req.Type == "mobile" {
+			meta = quotaStore.MobileBackgrounds
+		}
+		if !checkAssetQuota(meta, targetDir, username, 1, bytesWritten, maxWallpaperFilesPerUser, maxWallpaperBytesPerUser) {
+			_ = os.Remove(outPath)
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Wallpaper storage quota exceeded"})
+			return
+		}
 	}
 
 	webPath := fmt.Sprintf("%s/%s", urlPrefix, filename)
@@ -522,10 +607,21 @@ func UploadMobileBackground(c *gin.Context) {
 }
 
 func uploadBackground(c *gin.Context, dir string, webPrefix string) {
+	if !limitMultipartBody(c, 256<<20) {
+		return
+	}
 	form, err := c.MultipartForm()
 	if err != nil {
+		if isMultipartTooLarge(err) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Upload request is too large"})
+			return
+		}
 		fmt.Printf("[UploadBackground] MultipartForm error: %v\n", err)
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "detail": err.Error()})
+		return
+	}
+	if len(form.File["files"]) > maxUploadFilesPerRequest {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Too many files in one request"})
 		return
 	}
 
@@ -553,6 +649,15 @@ func uploadBackground(c *gin.Context, dir string, webPrefix string) {
 		targetMeta = store.MobileBackgrounds
 	}
 	// Step 1: validate all files before touching disk (avoid partial writes)
+	var incomingBytes int64
+	for _, file := range files {
+		incomingBytes += file.Size
+	}
+	if !checkAssetQuota(targetMeta, dir, username, len(files), incomingBytes, maxWallpaperFilesPerUser, maxWallpaperBytesPerUser) {
+		assetMetaMu.Unlock()
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Wallpaper storage quota exceeded"})
+		return
+	}
 	for _, file := range files {
 		if !isSupportedWallpaperFile(file.Filename) {
 			assetMetaMu.Unlock()

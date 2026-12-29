@@ -2,6 +2,8 @@ package handlers
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -30,6 +32,13 @@ type UnifiedRssItem struct {
 }
 
 var rssCacheTTL = 15 * time.Minute
+
+// rssCacheKey 订阅 URL 可能带 token，缓存键只存哈希（与 weather 同原则），
+// 明文 URL 不落盘进 widget_cache.json。v2: 前缀供加载时清理旧键。
+func rssCacheKey(urlStr string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(urlStr)))
+	return "v2:" + hex.EncodeToString(sum[:])
+}
 
 // RSS 2.0 Structures
 type Rss2Feed struct {
@@ -99,7 +108,7 @@ func BindRssHandlers(server *socketio.Server) {
 		}
 
 		var cachedItems []UnifiedRssItem
-		hasCache, isFresh, _, err := sharedWidgetCache.Get(widgetCacheKindRSS, urlStr, &cachedItems)
+		hasCache, isFresh, _, err := sharedWidgetCache.Get(widgetCacheKindRSS, rssCacheKey(urlStr), &cachedItems)
 		if err == nil && hasCache && len(cachedItems) > 0 {
 			s.Emit("rss:data", map[string]interface{}{
 				"url": urlStr,
@@ -115,15 +124,19 @@ func BindRssHandlers(server *socketio.Server) {
 			go refreshRssAsync(server, urlStr)
 			return
 		}
+		if !allowSocketFetch(s.RemoteAddr().String()) {
+			s.Emit("rss:error", map[string]interface{}{"url": urlStr, "error": "rate limited"})
+			return
+		}
 
 		items, err := fetchRssFeed(urlStr)
 		if err != nil {
-			log.Printf("RSS fetch failed: url=%s error=%v", urlStr, err)
-			_ = sharedWidgetCache.MarkStatus(widgetCacheKindRSS, urlStr, "error")
+			log.Printf("RSS fetch failed: host=%s error=%v", rssURLHost(urlStr), err)
+			_ = sharedWidgetCache.MarkStatus(widgetCacheKindRSS, rssCacheKey(urlStr), "error")
 			s.Emit("rss:error", map[string]interface{}{"url": urlStr, "error": err.Error()})
 			return
 		}
-		if err := sharedWidgetCache.Set(widgetCacheKindRSS, urlStr, items, rssCacheTTL, "ok"); err != nil {
+		if err := sharedWidgetCache.Set(widgetCacheKindRSS, rssCacheKey(urlStr), items, rssCacheTTL, "ok"); err != nil {
 			s.Emit("rss:error", map[string]interface{}{"url": urlStr, "error": err.Error()})
 			return
 		}
@@ -135,6 +148,15 @@ func BindRssHandlers(server *socketio.Server) {
 			},
 		})
 	})
+}
+
+// rssURLHost 日志只记 host，订阅 URL 的路径/query 可能含 token。
+func rssURLHost(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Host == "" {
+		return "invalid"
+	}
+	return parsed.Host
 }
 
 func WarmRssCache(urls []string) {
@@ -150,32 +172,32 @@ func WarmRssCache(urls []string) {
 		seen[urlStr] = struct{}{}
 		items, err := fetchRssFeed(urlStr)
 		if err != nil {
-			_ = sharedWidgetCache.MarkStatus(widgetCacheKindRSS, urlStr, "error")
-			log.Printf("RSS warmup failed: url=%s error=%v", urlStr, err)
+			_ = sharedWidgetCache.MarkStatus(widgetCacheKindRSS, rssCacheKey(urlStr), "error")
+			log.Printf("RSS warmup failed: host=%s error=%v", rssURLHost(urlStr), err)
 			continue
 		}
 		if len(items) == 0 {
 			continue
 		}
-		_ = sharedWidgetCache.Set(widgetCacheKindRSS, urlStr, items, rssCacheTTL, "ok")
+		_ = sharedWidgetCache.Set(widgetCacheKindRSS, rssCacheKey(urlStr), items, rssCacheTTL, "ok")
 	}
 }
 
 func refreshRssAsync(server *socketio.Server, urlStr string) {
-	tag := "rss:" + urlStr
+	tag := "rss:" + rssCacheKey(urlStr)
 	if !sharedWidgetCache.StartRefresh(tag) {
 		return
 	}
 	defer sharedWidgetCache.EndRefresh(tag)
 	items, err := fetchRssFeed(urlStr)
 	if err != nil {
-		_ = sharedWidgetCache.MarkStatus(widgetCacheKindRSS, urlStr, "error")
+		_ = sharedWidgetCache.MarkStatus(widgetCacheKindRSS, rssCacheKey(urlStr), "error")
 		return
 	}
 	if len(items) == 0 {
 		return
 	}
-	_ = sharedWidgetCache.Set(widgetCacheKindRSS, urlStr, items, rssCacheTTL, "ok")
+	_ = sharedWidgetCache.Set(widgetCacheKindRSS, rssCacheKey(urlStr), items, rssCacheTTL, "ok")
 	server.BroadcastToNamespace("/", "rss:data", map[string]interface{}{
 		"url": urlStr,
 		"data": map[string]interface{}{
@@ -185,20 +207,20 @@ func refreshRssAsync(server *socketio.Server, urlStr string) {
 }
 
 func refreshRssHTTP(urlStr string) {
-	tag := "rss:" + urlStr
+	tag := "rss:" + rssCacheKey(urlStr)
 	if !sharedWidgetCache.StartRefresh(tag) {
 		return
 	}
 	defer sharedWidgetCache.EndRefresh(tag)
 	items, err := fetchRssFeed(urlStr)
 	if err != nil {
-		_ = sharedWidgetCache.MarkStatus(widgetCacheKindRSS, urlStr, "error")
+		_ = sharedWidgetCache.MarkStatus(widgetCacheKindRSS, rssCacheKey(urlStr), "error")
 		return
 	}
 	if len(items) == 0 {
 		return
 	}
-	_ = sharedWidgetCache.Set(widgetCacheKindRSS, urlStr, items, rssCacheTTL, "ok")
+	_ = sharedWidgetCache.Set(widgetCacheKindRSS, rssCacheKey(urlStr), items, rssCacheTTL, "ok")
 }
 
 func GetRss(c *gin.Context) {
@@ -210,7 +232,12 @@ func GetRss(c *gin.Context) {
 	}
 
 	var cachedItems []UnifiedRssItem
-	hasCache, isFresh, _, err := sharedWidgetCache.Get(widgetCacheKindRSS, urlStr, &cachedItems)
+	hasCache, isFresh, _, err := sharedWidgetCache.Get(widgetCacheKindRSS, rssCacheKey(urlStr), &cachedItems)
+	// H7：force 绕缓存冷却——同一订阅 60s 内重复 force 降级为缓存响应
+	if force && hasCache && len(cachedItems) > 0 && c.GetString("username") != "admin" &&
+		!allowForceRefresh("rss:"+rssCacheKey(urlStr), 60*time.Second) {
+		force = false
+	}
 	if err == nil && hasCache && len(cachedItems) > 0 && !force {
 		c.JSON(http.StatusOK, map[string]interface{}{
 			"success": true,
@@ -241,7 +268,7 @@ func GetRss(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, map[string]interface{}{"success": false, "error": fetchErr.Error()})
 		return
 	}
-	if err := sharedWidgetCache.Set(widgetCacheKindRSS, urlStr, items, rssCacheTTL, "ok"); err != nil {
+	if err := sharedWidgetCache.Set(widgetCacheKindRSS, rssCacheKey(urlStr), items, rssCacheTTL, "ok"); err != nil {
 		c.JSON(http.StatusInternalServerError, map[string]interface{}{"success": false, "error": err.Error()})
 		return
 	}

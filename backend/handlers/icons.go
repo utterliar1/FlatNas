@@ -53,6 +53,34 @@ const (
 	defaultIconFileMode = 0644
 )
 
+// H7：icon-cache 总量配额。未授权接口单次可写 5MB 且文件名内容寻址
+// （每次不同内容都是新文件），无总量上限可填满磁盘。默认总 512MiB /
+// 10000 个文件，超限返回 507，管理员可用 icon GC 接口回收未引用文件。
+// 变量形式便于测试调整。
+var (
+	maxIconCacheTotalBytes = int64(512 << 20)
+	maxIconCacheFiles      = 10000
+	iconCacheWriteMu       sync.Mutex
+)
+
+// iconCacheUsage 统计缓存目录当前总字节与文件数。
+func iconCacheUsage() (totalBytes int64, fileCount int) {
+	entries, err := os.ReadDir(config.IconCacheDir)
+	if err != nil {
+		return 0, 0
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if info, err := e.Info(); err == nil {
+			totalBytes += info.Size()
+			fileCount++
+		}
+	}
+	return totalBytes, fileCount
+}
+
 var aliIconsSourceURLs = []string{
 	"https://nasicon.top/icons.json",
 	"https://2.nasicon.top/icons.json",
@@ -171,9 +199,27 @@ func cacheNormalizedIconContent(content []byte, contentType string) (string, boo
 	sum := sha256.Sum256(content)
 	filename := fmt.Sprintf("%x%s", sum, ext)
 	target := filepath.Join(config.IconCacheDir, filename)
-	cacheHit := false
-	if _, statErr := os.Stat(target); statErr == nil {
-		cacheHit = true
+
+	iconCacheWriteMu.Lock()
+	defer iconCacheWriteMu.Unlock()
+	if info, statErr := os.Stat(target); statErr == nil && info.Size() == int64(len(content)) {
+		// 内容寻址命中：不重写（避免刷新 mtime 使 GC 的超龄判定永远不触发）
+		return "/icon-cache/" + filename, true, nil
+	}
+	if totalBytes, fileCount := iconCacheUsage(); totalBytes+int64(len(content)) > maxIconCacheTotalBytes || fileCount >= maxIconCacheFiles {
+		return "", false, &iconError{
+			Status:  http.StatusInsufficientStorage,
+			Code:    "icon_cache_quota_exceeded",
+			Message: "Icon cache quota exceeded; ask admin to run icon cache cleanup",
+		}
+	}
+	if err := os.MkdirAll(config.IconCacheDir, 0755); err != nil {
+		return "", false, &iconError{
+			Status:  http.StatusInternalServerError,
+			Code:    "icon_cache_write_failed",
+			Message: "Failed to write icon cache",
+			Err:     err,
+		}
 	}
 	if err := os.WriteFile(target, content, defaultIconFileMode); err != nil {
 		return "", false, &iconError{
@@ -183,7 +229,7 @@ func cacheNormalizedIconContent(content []byte, contentType string) (string, boo
 			Err:     err,
 		}
 	}
-	return "/icon-cache/" + filename, cacheHit, nil
+	return "/icon-cache/" + filename, false, nil
 }
 
 func cacheIconDataURLValue(raw string) (string, bool, *iconError) {
@@ -197,6 +243,10 @@ func cacheIconDataURLValue(raw string) (string, bool, *iconError) {
 // CacheIcon caches a remote icon URL or dataURL to local disk.
 func CacheIcon(c *gin.Context) {
 	start := time.Now()
+	// 请求体上限：5MB 图标的 base64 约 6.7MB，8MB 足够且防超大 JSON 占内存
+	if c.Request != nil && c.Request.Body != nil {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<20)
+	}
 	var payload iconCachePayload
 	if err := c.ShouldBindJSON(&payload); err != nil {
 		respondIconError(c, &iconError{
@@ -339,9 +389,12 @@ func fetchAliIconsFromSource(client *http.Client, sourceURL string) ([]aliIconRe
 		return nil, fmt.Errorf("fetch %s returned status %d", sourceURL, resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, (10<<20)+1))
 	if err != nil {
 		return nil, fmt.Errorf("read %s failed: %w", sourceURL, err)
+	}
+	if len(body) > 10<<20 {
+		return nil, fmt.Errorf("read %s failed: response too large", sourceURL)
 	}
 
 	var icons []aliIconRecord
@@ -455,8 +508,15 @@ func GetIconBase64(c *gin.Context) {
 }
 
 func fetchIconFromURL(urlStr string) ([]byte, string, *iconError) {
+	if len(urlStr) > 2048 {
+		return nil, "", &iconError{
+			Status:  http.StatusBadRequest,
+			Code:    "invalid_url",
+			Message: "URL is too long",
+		}
+	}
 	parsed, err := url.Parse(urlStr)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil {
 		return nil, "", &iconError{
 			Status:  http.StatusBadRequest,
 			Code:    "invalid_url",
@@ -537,6 +597,15 @@ func decodeIconDataURL(raw string) ([]byte, string, *iconError) {
 		}
 	}
 	baseType := strings.TrimSpace(strings.Split(meta, ";")[0])
+	// 解码前先按编码长度估算大小，超限直接拒绝，避免先分配大内存再检查
+	maxEncodedLen := ((maxIconCacheSize + 2) / 3) * 4
+	if len(dataPart) > maxEncodedLen {
+		return nil, "", &iconError{
+			Status:  http.StatusRequestEntityTooLarge,
+			Code:    "icon_too_large",
+			Message: "Icon exceeds 5MB limit",
+		}
+	}
 	decoded, err := base64.StdEncoding.DecodeString(dataPart)
 	if err != nil {
 		return nil, "", &iconError{

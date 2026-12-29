@@ -18,12 +18,20 @@ import { useMainStore } from "../stores/main";
 import { useWallpaperRotation } from "../composables/useWallpaperRotation";
 import { useDevice } from "../composables/useDevice";
 import { useIconPreloader } from "../composables/useIconPreloader";
-import { generateLayout, type GridLayoutItem } from "../utils/gridLayout";
+import {
+  generateLayout,
+  compactReadingOrderLayout,
+  resolveMobileCardColumns,
+  getAutoMobileCardGap,
+  getAutoMobileCardSize,
+  type GridLayoutItem,
+} from "../utils/gridLayout";
 import { genId } from "../utils/id";
 import type { NavItem, WidgetConfig, NavGroup } from "@/types";
 import OverlayMotion from "@/components/base/OverlayMotion.vue";
 import { isInternalNetwork, getNetworkConfig, computeEffectiveNetworkMode } from "@/utils/network";
-import DOMPurify from "dompurify";
+import { openSafeUrl, sanitizeHtml } from "@/utils/security";
+import { buildWeatherRequest } from "@/utils/weather";
 import { useI18n } from "vue-i18n";
 const CHUNK_RELOAD_KEY = "flatnas:chunk-reload-at";
 const loadAsync = <T extends Component>(loader: AsyncComponentLoader<T>) =>
@@ -150,24 +158,29 @@ const getWeatherCity = () => {
   return "Shanghai";
 };
 
-const buildWeatherUrl = (city: string) => {
+const buildWeatherFetch = (city: string): { url: string; init?: RequestInit } => {
   if (store.appConfig.weatherApiUrl) {
+    // 用户自定义天气 API 模板：保持原 GET 行为（不附带任何密钥）
     let url = store.appConfig.weatherApiUrl;
     if (url.includes("{city}")) {
       url = url.replace("{city}", encodeURIComponent(city));
     }
-    return url;
+    return { url };
   }
   const source = store.appConfig.weatherSource || "uapi";
-  const key = store.appConfig.amapKey || "";
-  const projectId = store.appConfig.qweatherProjectId || "";
-  const keyId = store.appConfig.qweatherKeyId || "";
-  const privateKey = store.appConfig.qweatherPrivateKey || "";
-  let url = `/api/weather?city=${encodeURIComponent(city)}&source=${source}&key=${encodeURIComponent(key)}`;
-  if (source === "qweather") {
-    url += `&projectId=${encodeURIComponent(projectId)}&keyId=${encodeURIComponent(keyId)}&privateKey=${encodeURIComponent(privateKey)}`;
-  }
-  return url;
+  // H8：密钥走 POST body，不再拼 URL query
+  return buildWeatherRequest({
+    city,
+    source,
+    key: store.appConfig.amapKey || "",
+    ...(source === "qweather"
+      ? {
+          projectId: store.appConfig.qweatherProjectId || "",
+          keyId: store.appConfig.qweatherKeyId || "",
+          privateKey: store.appConfig.qweatherPrivateKey || "",
+        }
+      : {}),
+  });
 };
 
 const fetchWeatherForEffect = async () => {
@@ -175,7 +188,8 @@ const fetchWeatherForEffect = async () => {
   weatherLoading.value = true;
   const city = getWeatherCity();
   try {
-    const res = await fetch(buildWeatherUrl(city));
+    const weatherReq = buildWeatherFetch(city);
+    const res = await fetch(weatherReq.url, weatherReq.init);
     if (!res.ok) throw new Error("weather");
     const data = await res.json();
     if (data?.data?.text) {
@@ -831,7 +845,7 @@ const compactVertical = (layout: GridLayoutItem[]) => {
 };
 
 watch(
-  () => [store.mergedWidgets, widgetColNum.value, deviceKey.value],
+  () => [store.mergedWidgets, widgetColNum.value, deviceKey.value, store.isLogged],
   () => {
     const nextDeviceKey = deviceKey.value;
     const nextColNum = widgetColNum.value;
@@ -906,7 +920,12 @@ watch(
 
     // 标记为程序化布局更新，避免触发保存循环
     skipNextLayoutSave = true;
-    layoutData.value = compactVertical(generateLayout(widgetsToLayout, colNum));
+    // 访客紧凑重排：未登录时隐藏的私密组件会在原坐标留下空白格。
+    // 纯渲染层按阅读顺序重新打包（克隆对象、不写回 store/缓存），
+    // 登录后 watcher 以原坐标重算，无损恢复。
+    layoutData.value = store.isLogged
+      ? compactVertical(generateLayout(widgetsToLayout, colNum))
+      : compactReadingOrderLayout(widgetsToLayout, colNum);
     
     // 如果 deviceKey 发生变化，强制重新挂载 GridLayout 组件
     // 这可以解决从窄屏切换回宽屏时布局错乱的问题，同时避免 :key 导致的死循环
@@ -921,6 +940,8 @@ watch(
 );
 
 const handleLayoutUpdated = (newLayout: GridLayoutItem[]) => {
+  // 访客布局是渲染层重排结果，绝不写回配置
+  if (!store.isLogged) return;
   // 如果是程序化更新导致的事件，跳过保存
   if (skipNextLayoutSave) {
     skipNextLayoutSave = false;
@@ -1119,7 +1140,7 @@ watch(
 );
 
 const sanitizedFooterHtml = computed(() => {
-  return DOMPurify.sanitize(store.appConfig.footerHtml || "");
+  return sanitizeHtml(store.appConfig.footerHtml || "");
 });
 
 onMounted(() => {
@@ -1468,7 +1489,7 @@ const doSearch = () => {
   const eng = engines.value.find((e) => e.key === effectiveEngine.value);
   const template = eng?.urlTemplate || "https://www.google.com/search?q={q}";
   const url = template.replace("{q}", encodeURIComponent(searchText.value));
-  window.open(url, "_blank");
+  openSafeUrl(url);
   searchText.value = "";
 };
 
@@ -1729,7 +1750,7 @@ const handleCardClick = (item: NavItem) => {
     }
   }
 
-  window.open(targetUrl, "_blank");
+  openSafeUrl(targetUrl);
 };
 
 const handleAuthAction = async () => {
@@ -1778,7 +1799,7 @@ const onGroupItemsChange = (groupId: string, newItems: NavItem[]) => {
 const openBackupUrl = (url: string | { url: string }) => {
   const target = typeof url === "string" ? url : url.url;
   if (!target) return;
-  window.open(target, "_blank");
+  openSafeUrl(target);
 };
 
 // --- Context Menu Logic ---
@@ -1984,21 +2005,21 @@ const handleMenuLanOpen = () => {
     return;
   }
 
-  window.open(item.lanUrl, "_blank");
+  openSafeUrl(item.lanUrl);
 };
 
 const handleMenuWanOpen = () => {
   const item = contextMenuItem.value;
   closeContextMenu();
   if (!item || !item.url) return;
-  window.open(item.url, "_blank");
+  openSafeUrl(item.url);
 };
 
 const handleMenuOpen = (url: string | { url: string }) => {
   closeContextMenu();
   const target = typeof url === "string" ? url : url.url;
   if (!target) return;
-  window.open(target, "_blank");
+  openSafeUrl(target);
 };
 
 const handleMenuEdit = () => {
@@ -2159,11 +2180,30 @@ const getLayoutConfig = (group: NavGroup) => {
   const h_w = 220 * finalScale;
   const h_h = 80 * finalScale;
 
-  return {
+  const desktop = {
     minWidth: isHorizontal ? h_w : v_w,
     height: isHorizontal ? h_h : v_h,
     iconSize: isHorizontal ? h_icon : v_icon,
     gap,
+    columns: undefined as number | undefined,
+  };
+
+  // 移动端卡片组：独立栏数/间距/高度/图标大小，零影响桌面端。
+  // 未设置时自动：垂直 3/4/5 栏按视口、水平 2 栏（上游 2.0.3 行为）。
+  if (!isMobile.value) return desktop;
+  const mode = isHorizontal ? "horizontal" : "vertical";
+  const columns = resolveMobileCardColumns(mode, width.value, group.mobileColumns);
+  const height = group.mobileCardSize ?? getAutoMobileCardSize(mode, columns);
+  // 图标大小：移动端独立字段优先；否则沿用桌面逻辑值并按容器动态夹紧
+  // （不再有 36px 硬上限，垂直预留标题行、水平预留内边距）。
+  const iconCap = Math.max(20, height - (isHorizontal ? 16 : 36));
+  const iconSize = Math.min(group.mobileIconSize ?? desktop.iconSize, iconCap);
+  return {
+    ...desktop,
+    height,
+    iconSize,
+    gap: group.mobileGridGap ?? getAutoMobileCardGap(mode, columns),
+    columns,
   };
 };
 
@@ -3366,7 +3406,9 @@ onUnmounted(() => {
               "
               :style="{
                 gap: getLayoutConfig(group).gap + 'px',
-                gridTemplateColumns: `repeat(auto-fill, minmax(${getLayoutConfig(group).minWidth}px, 1fr))`,
+                gridTemplateColumns: getLayoutConfig(group).columns
+                  ? `repeat(${getLayoutConfig(group).columns}, minmax(0, 1fr))`
+                  : `repeat(auto-fill, minmax(${getLayoutConfig(group).minWidth}px, 1fr))`,
               }"
               ghostClass="ghost"
             >

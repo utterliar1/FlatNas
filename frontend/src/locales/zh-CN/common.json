@@ -148,7 +148,15 @@
     "sharedToAllDesc": "开启后该分组作为「共享分组」呈现给所有用户：登录用户可完整查看，未登录访客仅见公开条目。仅管理员可维护。",
     "accessCodeProtect": "访问码保护（隐藏分组）",
     "accessCodeProtectDescOn": "开启后该分组被隐藏，需连点页面标题 3 次并输入访问码解锁后才显示。",
-    "accessCodeProtectDescOff": "尚未设置全局访问码：请由管理员连点页面标题 3 次进行设置。"
+    "accessCodeProtectDescOff": "尚未设置全局访问码：请由管理员连点页面标题 3 次进行设置。",
+    "mobileLayout": "移动端布局",
+    "mobileLayoutDesc": "仅手机端生效，不影响桌面排版",
+    "mobileColumns": "移动端栏数",
+    "auto": "自动",
+    "mobileGap": "移动端间距",
+    "mobileCardSize": "移动端卡片高度",
+    "mobileIconSize": "移动端图标大小",
+    "resetAuto": "恢复自动"
   },
   "edit": {
     "addBookmark": "添加新项目",

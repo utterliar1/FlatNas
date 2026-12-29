@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, watch, onMounted } from 'vue';
+import { sanitizeMemoHtml } from '@/utils/security';
 
 defineProps<{
   editable?: boolean;
@@ -18,16 +19,35 @@ const isFocused = ref(false);
 
 // Update innerHTML when content changes externally, but ONLY if not focused to avoid cursor jumping
 watch(content, (newVal) => {
-  if (!isFocused.value && editorRef.value && newVal !== editorRef.value.innerHTML) {
-    editorRef.value.innerHTML = newVal || '';
+  if (!isFocused.value && editorRef.value) {
+    // 渲染前净化：远端/导入/历史版本内容不得携带脚本或事件属性
+    const clean = sanitizeMemoHtml(newVal || '');
+    if (clean !== editorRef.value.innerHTML) {
+      editorRef.value.innerHTML = clean;
+    }
   }
 });
 
 const handleInput = () => {
   if (editorRef.value) {
-    content.value = editorRef.value.innerHTML;
+    // 保存前净化：模型中只保留白名单格式（加粗/列表/链接等正常格式保留）
+    content.value = sanitizeMemoHtml(editorRef.value.innerHTML);
   }
   emit('input');
+};
+
+// 粘贴只插入净化后的 HTML（无 HTML 时纯文本），不让来源页面的脚本/事件属性进入备忘
+const handlePaste = (event: ClipboardEvent) => {
+  if (!editorRef.value) return;
+  event.preventDefault();
+  const html = event.clipboardData?.getData('text/html');
+  if (html) {
+    document.execCommand('insertHTML', false, sanitizeMemoHtml(html));
+  } else {
+    const text = event.clipboardData?.getData('text/plain') || '';
+    document.execCommand('insertText', false, text);
+  }
+  handleInput();
 };
 
 const handleFocus = () => {
@@ -51,7 +71,7 @@ const execCommand = (cmd: string, val?: string) => {
 
 onMounted(() => {
   if (editorRef.value) {
-    editorRef.value.innerHTML = content.value || '';
+    editorRef.value.innerHTML = sanitizeMemoHtml(content.value || '');
   }
 });
 
@@ -68,6 +88,7 @@ defineExpose({
     class="w-full h-full bg-transparent outline-none text-sm text-gray-800 break-words font-sans leading-relaxed overflow-y-auto p-2 empty:before:content-[attr(data-placeholder)] empty:before:text-gray-400"
     :data-placeholder="placeholder"
     @input="handleInput"
+    @paste="handlePaste"
     @focus="handleFocus"
     @blur="handleBlur"
   ></div>

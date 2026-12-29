@@ -87,6 +87,11 @@ type SystemConfig struct {
 	// 解锁有效期（小时）：0 = 会话内有效（关闭浏览器即上锁，默认）；
 	// >0 时解锁 Cookie 携带 Max-Age，且 TTL 变更会使旧 Cookie 失效。
 	AccessUnlockTTL int `json:"accessUnlockTTL,omitempty"`
+	// 是否开放自助注册：缺省 false（存量 system.json 无此字段时默认关闭）。
+	// 单人/家庭自用实例不应开放注册——注册即获得 /proxy、文件传输等登录后能力。
+	// 管理员可通过 POST /api/system-config {"allowRegister": true} 或直接编辑
+	// system.json 重新开启；关闭不影响已有账号登录与管理员后台建号。
+	AllowRegister bool `json:"allowRegister,omitempty"`
 }
 
 type LoginRequest struct {

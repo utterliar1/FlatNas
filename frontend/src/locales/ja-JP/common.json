@@ -148,7 +148,15 @@
     "sharedToAllDesc": "有効にすると、このグループは「共有グループ」としてすべてのユーザーに表示されます：ログインユーザーは全体を閲覧でき、未ログインの訪問者は公開項目のみ表示されます。管理者のみが管理できます。",
     "accessCodeProtect": "アクセスコード保護（グループを非表示）",
     "accessCodeProtectDescOn": "有効にするとこのグループは非表示になります。ページタイトルを 3 回連続クリックし、アクセスコードを入力してロックを解除すると表示されます。",
-    "accessCodeProtectDescOff": "グローバルアクセスコードが未設定です：管理者がページタイトルを 3 回連続クリックして設定してください。"
+    "accessCodeProtectDescOff": "グローバルアクセスコードが未設定です：管理者がページタイトルを 3 回連続クリックして設定してください。",
+    "mobileLayout": "モバイルレイアウト",
+    "mobileLayoutDesc": "スマホのみ有効、デスクトップに影響なし",
+    "mobileColumns": "モバイル列数",
+    "auto": "自動",
+    "mobileGap": "モバイル間隔",
+    "mobileCardSize": "モバイルカード高さ",
+    "mobileIconSize": "モバイルアイコンサイズ",
+    "resetAuto": "自動に戻す"
   },
   "edit": {
     "addBookmark": "新規アイテム追加",

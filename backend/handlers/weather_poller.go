@@ -82,7 +82,7 @@ func (p *WeatherPoller) TriggerSingleCity(city string) {
 // pollCity fetches weather for one city and writes to widget_cache
 func (p *WeatherPoller) pollCity(city string) error {
 	// Check if this city has an error status in cache that's still within 1min TTL
-	cacheKey := city + "|openmeteo|||"
+	cacheKey := buildWeatherCacheKey(WeatherPayload{City: city, Source: "openmeteo"})
 	var cached WeatherData
 	hasCache, isFresh, item, _ := sharedWidgetCache.Get(widgetCacheKindWeather, cacheKey, &cached)
 	if hasCache && item != nil && item.SourceStatus == "error" && isFresh {
@@ -116,7 +116,7 @@ func (p *WeatherPoller) pollCity(city string) error {
 		log.Printf("[WeatherPoller] Open-Meteo failed for %s, trying Amap fallback", city)
 		amapData, amapErr := fetchAmap(city, amapKey)
 		if amapErr == nil && amapData != nil {
-			_ = sharedWidgetCache.Set(widgetCacheKindWeather, city+"|amap|"+amapKey+"|||", amapData, 0, "ok")
+			_ = sharedWidgetCache.Set(widgetCacheKindWeather, buildWeatherCacheKey(WeatherPayload{City: city, Source: "amap", Key: amapKey}), amapData, 0, "ok")
 			p.mu.Lock()
 			p.lastPoll[city] = time.Now()
 			p.mu.Unlock()

@@ -11,6 +11,10 @@ const emit = defineEmits(["update:show"]);
 
 const store = useMainStore();
 const authMode = computed(() => store?.systemConfig?.authMode ?? "single");
+// 注册默认关闭（服务端 system.json allowRegister），关闭时隐藏注册入口；以后端校验为准
+const allowRegister = computed(
+  () => authMode.value === "multi" && store?.systemConfig?.allowRegister === true,
+);
 
 const username = ref("");
 const password = ref("");
@@ -55,7 +59,7 @@ const handleSubmit = async () => {
   }
 
   try {
-    if (isRegister.value) {
+    if (isRegister.value && allowRegister.value) {
       await store.register(username.value, password.value);
       alert(t("settings.loginModal.registerSuccess"));
       isRegister.value = false;
@@ -140,7 +144,7 @@ const handleSubmit = async () => {
           }}
         </button>
 
-        <div class="mt-4 text-center" v-if="authMode === 'multi'">
+        <div class="mt-4 text-center" v-if="allowRegister">
           <button
             @click="isRegister = !isRegister"
             class="text-sm text-gray-500 hover:text-gray-800 hover:underline transition-colors"

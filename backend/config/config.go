@@ -136,7 +136,7 @@ func ensureSystemConfig() {
 			log.Printf("Failed to marshal system config: %v", err)
 			return
 		}
-		if err := os.WriteFile(SystemConfigFile, updated, 0644); err != nil {
+		if err := os.WriteFile(SystemConfigFile, updated, 0600); err != nil {
 			log.Printf("Failed to write system config: %v", err)
 		}
 		return
@@ -152,7 +152,7 @@ func ensureSystemConfig() {
 		log.Printf("Failed to marshal system config: %v", err)
 		return
 	}
-	if err := os.WriteFile(SystemConfigFile, data, 0644); err != nil {
+	if err := os.WriteFile(SystemConfigFile, data, 0600); err != nil {
 		log.Printf("Failed to write system config: %v", err)
 	}
 }
@@ -181,7 +181,7 @@ func ensureDataFile() {
 		}
 	}
 
-	if err := os.WriteFile(dataFile, defaultJson, 0644); err != nil {
+	if err := os.WriteFile(dataFile, defaultJson, 0600); err != nil {
 		log.Printf("Failed to initialize data file: %v", err)
 	}
 }
@@ -199,13 +199,16 @@ func ensureDefaultTemplateFile() {
 		return
 	}
 
-	if err := os.WriteFile(DefaultFile, defaultJson, 0644); err != nil {
+	if err := os.WriteFile(DefaultFile, defaultJson, 0600); err != nil {
 		log.Printf("Failed to initialize default template file: %v", err)
 	}
 }
 
 func loadSecretKey() {
 	if _, err := os.Stat(SecretFile); err == nil {
+		// 存量实例的 secret.key 可能曾被 deploy 脚本 chmod -R 755 放大（H11），
+		// 启动时收紧回 0600。
+		_ = os.Chmod(SecretFile, 0600)
 		keyHex, err := os.ReadFile(SecretFile)
 		if err == nil {
 			trimmed := strings.TrimSpace(string(keyHex))
@@ -276,7 +279,7 @@ func ensureAdditionalDataFiles() {
 			"lastDate": time.Now().Format("2006-01-02"),
 		}
 		if data, err := json.MarshalIndent(initialStats, "", "  "); err == nil {
-			if err := os.WriteFile(amapStatsFile, data, 0644); err != nil {
+			if err := os.WriteFile(amapStatsFile, data, 0600); err != nil {
 				log.Printf("Failed to create amap_stats.json: %v", err)
 			}
 		}
@@ -291,7 +294,7 @@ func ensureAdditionalDataFiles() {
 			"lastVisitDate": time.Now().Format("2006-01-02"),
 		}
 		if data, err := json.MarshalIndent(initialVisitors, "", "  "); err == nil {
-			if err := os.WriteFile(visitorsFile, data, 0644); err != nil {
+			if err := os.WriteFile(visitorsFile, data, 0600); err != nil {
 				log.Printf("Failed to create visitors.json: %v", err)
 			}
 		}
@@ -300,7 +303,7 @@ func ensureAdditionalDataFiles() {
 	// Ensure custom_scripts.json
 	customScriptsFile := filepath.Join(DataDir, "custom_scripts.json")
 	if _, err := os.Stat(customScriptsFile); os.IsNotExist(err) {
-		if err := os.WriteFile(customScriptsFile, []byte("{}"), 0644); err != nil {
+		if err := os.WriteFile(customScriptsFile, []byte("{}"), 0600); err != nil {
 			log.Printf("Failed to create custom_scripts.json: %v", err)
 		}
 	}
@@ -308,7 +311,7 @@ func ensureAdditionalDataFiles() {
 	// Ensure widget_cache.json
 	widgetCacheFile := filepath.Join(DataDir, "widget_cache.json")
 	if _, err := os.Stat(widgetCacheFile); os.IsNotExist(err) {
-		if err := os.WriteFile(widgetCacheFile, []byte("{}"), 0644); err != nil {
+		if err := os.WriteFile(widgetCacheFile, []byte("{}"), 0600); err != nil {
 			log.Printf("Failed to create widget_cache.json: %v", err)
 		}
 	}
@@ -316,7 +319,7 @@ func ensureAdditionalDataFiles() {
 	// Ensure asset_meta.json
 	assetMetaFile := filepath.Join(DataDir, "asset_meta.json")
 	if _, err := os.Stat(assetMetaFile); os.IsNotExist(err) {
-		if err := os.WriteFile(assetMetaFile, []byte("{\"music\":{},\"backgrounds\":{},\"mobileBackgrounds\":{}}"), 0644); err != nil {
+		if err := os.WriteFile(assetMetaFile, []byte("{\"music\":{},\"backgrounds\":{},\"mobileBackgrounds\":{}}"), 0600); err != nil {
 			log.Printf("Failed to create asset_meta.json: %v", err)
 		}
 	}

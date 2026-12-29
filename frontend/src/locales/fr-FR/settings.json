@@ -167,7 +167,7 @@
     "positiveInteger": "Seuls les entiers positifs sont autorisés",
     "invalidValue": "Valeur invalide",
     "latencyRange": "La plage doit être de 20-30000 ms",
-    "passwordMin": "Le mot de passe doit comporter au moins 4 caractères",
+    "passwordMin": "Le mot de passe doit comporter au moins 8 caractères",
     "enterPassword": "Veuillez saisir le mot de passe",
     "enterUsernamePassword": "Veuillez saisir le nom d'utilisateur et le mot de passe",
     "enterKey": "Veuillez saisir la clé"
@@ -207,6 +207,8 @@
     "confirmResetInit": "Veuillez saisir le mot de passe pour confirmer la réinitialisation",
     "confirmSaveDefault": "Veuillez saisir le mot de passe pour enregistrer comme modèle par défaut",
     "importSuccess": "Importation réussie !",
+    "importExecutableConfirm": "Avertissement : le fichier d'import contient du contenu exécutable ({types}), comme du JS personnalisé, des scripts de widgets ou des liens non sûrs.\n\nOK conserve ces scripts (l'avertissement JS personnalisé sera réinitialisé et devra être réaccepté avant exécution) ; Annuler supprime tout le contenu exécutable et poursuit l'import. Ne les conservez que si vous faites entièrement confiance à la source du fichier.",
+    "exportSecretsRedacted": "La sauvegarde exportée est expurgée par défaut : les secrets tels que la clé privée météo, la clé AMap, le token QWeather et le mot de passe/token du compte musique ne sont pas écrits dans le fichier et devront être ressaisis après restauration. Continuer l'export ?",
     "importFailed": "Échec de l'importation. Veuillez vérifier que le format du fichier est JSON.",
     "licenseSuccess": "Clé de licence importée, restrictions levées",
     "licenseFailed": "Échec de l'importation",

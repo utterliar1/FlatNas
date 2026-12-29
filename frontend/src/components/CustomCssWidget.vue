@@ -3,6 +3,7 @@ import { ref, onMounted, onUnmounted, watch, computed } from "vue";
 import { useI18n, I18nT } from "vue-i18n";
 import type { WidgetConfig } from "../types";
 import { useMainStore } from "@/stores/main";
+import { sanitizeHtml } from "@/utils/security";
 
 const { t } = useI18n();
 
@@ -23,6 +24,9 @@ const cssContent = ref(
   props.widget.data?.css || ".my-component { color: blue; font-weight: bold; }",
 );
 const jsContent = ref<string>(props.widget.data?.js || "");
+
+// 渲染前净化：导入/共享的组件 HTML 不得携带脚本、事件属性或 javascript: 链接
+const sanitizedHtmlContent = computed(() => sanitizeHtml(htmlContent.value));
 
 // ─── CSS Scoping ──────────────────────────────────────────────────────────────
 // Uses a simple block parser instead of a single fragile regex so that
@@ -303,7 +307,7 @@ watch(
     <div
       v-if="!isEditing"
       class="w-full h-full overflow-auto custom-content"
-      v-html="htmlContent"
+      v-html="sanitizedHtmlContent"
     ></div>
 
     <!-- Edit Overlay Button -->

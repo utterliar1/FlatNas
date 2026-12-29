@@ -167,7 +167,7 @@
     "positiveInteger": "Only positive integers supported",
     "invalidValue": "Invalid value",
     "latencyRange": "Range must be 20-30000 ms",
-    "passwordMin": "Password must be at least 4 characters",
+    "passwordMin": "Password must be at least 8 characters",
     "enterPassword": "Please enter password",
     "enterUsernamePassword": "Please enter username and password",
     "enterKey": "Please enter key"
@@ -207,6 +207,8 @@
     "confirmResetInit": "Enter password to confirm factory reset",
     "confirmSaveDefault": "Enter password to confirm saving as default template",
     "importSuccess": "Import successful!",
+    "importExecutableConfirm": "Warning: the import file contains executable content ({types}), such as custom JS, widget scripts, or unsafe links.\n\nChoose OK to keep these scripts (the custom-JS disclaimer will be reset and must be re-accepted before they run), or Cancel to strip all executable content and continue importing. Only keep them if you fully trust the source of this file.",
+    "exportSecretsRedacted": "The exported backup is redacted by default: secrets such as the weather private key, AMap key, QWeather token, and music account password/token are not written to the backup file and must be re-entered after restoring. Continue exporting?",
     "importFailed": "Import failed. Please check if the file format is JSON.",
     "licenseSuccess": "License key imported, restrictions lifted",
     "licenseFailed": "Import failed",

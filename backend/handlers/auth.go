@@ -1,15 +1,19 @@
 package handlers
 
 import (
+	"encoding/json"
+	"errors"
 	"flatnasgo-backend/config"
 	"flatnasgo-backend/models"
 	"flatnasgo-backend/utils"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -25,6 +29,78 @@ var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 // validUsername 校验用户名是否合法（详见 usernamePattern 注释）。
 func validUsername(name string) bool {
 	return usernamePattern.MatchString(name)
+}
+
+const minPasswordLength = 8
+const maxPasswordBytes = 72 // bcrypt 上限，超出会被静默截断
+
+// validateNewPassword 新设密码的统一校验（注册/管理员建号）。
+// 存量账号登录不受影响（不校验旧密码长度，避免锁死已有用户）。
+func validateNewPassword(pwd string) string {
+	if len(pwd) < minPasswordLength {
+		return "Password must be at least 8 characters"
+	}
+	if len(pwd) > maxPasswordBytes {
+		return "Password must be at most 72 bytes"
+	}
+	return ""
+}
+
+var errUserExists = errors.New("user already exists")
+
+// registerMu 串行化「查存在 → 建文件」，消除同名并发注册互相覆盖密码的竞态（H10）。
+var registerMu sync.Mutex
+
+// usernameTakenLocked 大小写不敏感地检查用户名是否已被占用
+// （Windows 大小写不敏感文件系统下 Admin 与 admin 是同一文件，
+// Linux 下也避免两个仅大小写不同的账号造成混淆/夺权观感）。
+// 调用方须持有 registerMu。
+func usernameTakenLocked(username string) bool {
+	if strings.EqualFold(username, "admin") {
+		return true
+	}
+	entries, err := os.ReadDir(config.UsersDir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := strings.TrimSuffix(e.Name(), ".json")
+		if strings.EqualFold(name, username) {
+			return true
+		}
+	}
+	return false
+}
+
+// writeJSONExclusive 以 O_EXCL 独占创建 JSON 文件：文件已存在时返回
+// errUserExists 而不是覆盖（注册竞态的最后一道防线）。0600 权限，
+// 用户文件含密码哈希。
+func writeJSONExclusive(path string, v interface{}) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		if os.IsExist(err) {
+			return errUserExists
+		}
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		os.Remove(path)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(path)
+		return err
+	}
+	return f.Close()
 }
 
 // userFilePath 在用户名合法且拼接结果仍位于 UsersDir 内时，返回该用户的数据文件路径。
@@ -75,7 +151,6 @@ func persistAuthVersion(userFile string, version int64) error {
 	return utils.WriteJSON(userFile, raw)
 }
 
-
 func Login(c *gin.Context) {
 	var req models.LoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -106,12 +181,15 @@ func Login(c *gin.Context) {
 
 	var user models.User
 	match := false
+	usedDefaultPassword := false
 
 	if err := utils.ReadJSON(userFile, &user); err != nil {
-		// If admin user not found, create default admin
-		if req.Username == "admin" {
-			hashed, err := bcrypt.GenerateFromPassword([]byte("admin"), 10)
-			if err != nil {
+		// H2：只有「文件确实不存在」（首次初始化）时才允许为 admin 建默认账号。
+		// 文件存在但解析失败（损坏/截断/权限）时绝不覆盖重置——旧逻辑会把
+		// data.json 全部配置抹掉并把密码重置为默认 admin，且未授权可触发。
+		if req.Username == "admin" && os.IsNotExist(err) {
+			hashed, herr := bcrypt.GenerateFromPassword([]byte("admin"), 10)
+			if herr != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to hash password"})
 				return
 			}
@@ -119,48 +197,72 @@ func Login(c *gin.Context) {
 				Username: "admin",
 				Password: string(hashed),
 			}
-			// Ensure directory exists
-			if err := utils.WriteJSON(userFile, user); err == nil {
-				// Successfully created default admin, now check password
-				err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(req.Password))
-				if err == nil {
-					match = true
-				}
-			} else {
+			if werr := utils.WriteJSON(userFile, user); werr != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create default user"})
 				return
 			}
-		} else {
+			log.Printf("WARNING: created default admin account with default password; change it immediately")
+			if bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(req.Password)) == nil {
+				match = true
+				usedDefaultPassword = true
+			}
+		} else if os.IsNotExist(err) {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "User not found or password incorrect"})
+			return
+		} else {
+			// 数据文件损坏等异常：报错并保留原文件，等待管理员修复/从备份恢复。
+			log.Printf("Login: failed to read user file for %q: %v", req.Username, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "User data is corrupted or unreadable; check server logs and backups"})
 			return
 		}
 	} else {
-		// User exists logic...
 		storedPwd := user.Password
 		if storedPwd == "" {
+			// 历史模板无 password 字段时等价于默认口令。存量实例若已改密不会走到这里；
+			// 不做强制拒登（避免锁死存量用户），但成功登录时打告警日志督促改密。
 			storedPwd = "admin"
+			usedDefaultPassword = true
 		}
 
 		if len(storedPwd) > 0 && storedPwd[0] == '$' {
-			err := bcrypt.CompareHashAndPassword([]byte(storedPwd), []byte(req.Password))
-			if err == nil {
+			if bcrypt.CompareHashAndPassword([]byte(storedPwd), []byte(req.Password)) == nil {
 				match = true
-			}
-		} else {
-			if req.Password == storedPwd {
-				match = true
-				hashed, err := bcrypt.GenerateFromPassword([]byte(req.Password), 10)
-				if err != nil {
-					c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to hash password"})
-					return
-				}
-				user.Password = string(hashed)
-				if err := utils.WriteJSON(userFile, user); err != nil {
-					c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save user"})
-					return
+				if req.Password == "admin" {
+					usedDefaultPassword = true
 				}
 			}
+		} else if req.Password == storedPwd {
+			match = true
+			if req.Password == "admin" {
+				usedDefaultPassword = true
+			}
+			// 明文密码迁移为 bcrypt：用 map 回写保留全部顶层字段
+			//（旧实现用结构体回写会丢弃 groups/widgets/appConfig 等自定义键）。
+			hashed, herr := bcrypt.GenerateFromPassword([]byte(req.Password), 10)
+			if herr != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to hash password"})
+				return
+			}
+			var raw map[string]interface{}
+			if rerr := utils.ReadJSON(userFile, &raw); rerr != nil {
+				log.Printf("Login: plaintext password migration aborted, cannot re-read user file: %v", rerr)
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save user"})
+				return
+			}
+			if raw == nil {
+				raw = make(map[string]interface{})
+			}
+			raw["password"] = string(hashed)
+			if werr := utils.WriteJSON(userFile, raw); werr != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save user"})
+				return
+			}
+			user.Password = string(hashed)
 		}
+	}
+
+	if match && usedDefaultPassword {
+		log.Printf("WARNING: user %q logged in with the default password; change it immediately", req.Username)
 	}
 
 	if match {
@@ -202,10 +304,6 @@ func initUserFile(username string, hashedPassword string) error {
 		return os.ErrInvalid
 	}
 
-	if _, err := os.Stat(userFile); err == nil {
-		return nil
-	}
-
 	userData := map[string]interface{}{
 		"username":      username,
 		"password":      hashedPassword,
@@ -220,20 +318,30 @@ func initUserFile(username string, hashedPassword string) error {
 
 	var defaultData map[string]interface{}
 	if err := utils.ReadJSON(config.DefaultFile, &defaultData); err == nil {
-		for _, key := range []string{"groups", "widgets", "appConfig", "rssFeeds", "rssCategories"} {
-			if v, ok := defaultData[key]; ok {
+		// H5：模板复制前强制脱敏。存量 default.json 可能是在修复前保存的，
+		// 仍含管理员 amapKey/qweatherPrivateKey 与 protected/shared 分组，
+		// 原样复制等于把密钥发给每个新用户。
+		template := sanitizeTemplateForNewUser(defaultData)
+		for _, key := range []string{"groups", "widgets", "appConfig", "rssFeeds", "rssCategories", "groupOrder"} {
+			if v, ok := template[key]; ok {
 				userData[key] = v
 			}
 		}
 	}
 
-	return utils.WriteJSON(userFile, userData)
+	// 独占创建：并发同名注册只有一个能成功，其余拿到 errUserExists，
+	// 不再出现后写者覆盖先写者密码的竞态。
+	return writeJSONExclusive(userFile, userData)
 }
 
 func Register(c *gin.Context) {
 	sysConfig := getCachedSystemConfig()
 	if sysConfig.AuthMode != "multi" {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Registration is only available in multi-user mode"})
+		return
+	}
+	if !sysConfig.AllowRegister {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Registration is disabled"})
 		return
 	}
 
@@ -248,12 +356,12 @@ func Register(c *gin.Context) {
 		return
 	}
 
-	if len(req.Password) < 4 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Password must be at least 4 characters"})
+	if msg := validateNewPassword(req.Password); msg != "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": msg})
 		return
 	}
 
-	if req.Username == "admin" {
+	if strings.EqualFold(req.Username, "admin") {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Cannot register as admin"})
 		return
 	}
@@ -263,19 +371,29 @@ func Register(c *gin.Context) {
 		return
 	}
 
-	userFile, _ := userFilePath(req.Username)
-	if _, err := os.Stat(userFile); err == nil {
-		c.JSON(http.StatusConflict, gin.H{"error": "User already exists"})
-		return
-	}
-
 	hashed, err := bcrypt.GenerateFromPassword([]byte(req.Password), 10)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to hash password"})
 		return
 	}
 
+	// 串行化查存在+建号，并施加与 AddUser 相同的用户数上限（H10）；
+	// initUserFile 内部 O_EXCL 独占创建是竞态的最后一道防线。
+	registerMu.Lock()
+	defer registerMu.Unlock()
+	if count, err := userCount(); err == nil && count >= 1000 {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "User limit reached"})
+		return
+	}
+	if usernameTakenLocked(req.Username) {
+		c.JSON(http.StatusConflict, gin.H{"error": "User already exists"})
+		return
+	}
 	if err := initUserFile(req.Username, string(hashed)); err != nil {
+		if errors.Is(err, errUserExists) {
+			c.JSON(http.StatusConflict, gin.H{"error": "User already exists"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create user"})
 		return
 	}
@@ -325,7 +443,12 @@ func AddUser(c *gin.Context) {
 		return
 	}
 
-	if req.Username == "admin" {
+	if msg := validateNewPassword(req.Password); msg != "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": msg})
+		return
+	}
+
+	if strings.EqualFold(req.Username, "admin") {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Cannot add admin user manually"})
 		return
 	}
@@ -335,19 +458,23 @@ func AddUser(c *gin.Context) {
 		return
 	}
 
-	userFile, _ := userFilePath(req.Username)
-	if _, err := os.Stat(userFile); err == nil {
-		c.JSON(http.StatusConflict, gin.H{"error": "User already exists"})
-		return
-	}
-
 	hashed, err := bcrypt.GenerateFromPassword([]byte(req.Password), 10)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to hash password"})
 		return
 	}
 
+	registerMu.Lock()
+	defer registerMu.Unlock()
+	if usernameTakenLocked(req.Username) {
+		c.JSON(http.StatusConflict, gin.H{"error": "User already exists"})
+		return
+	}
 	if err := initUserFile(req.Username, string(hashed)); err != nil {
+		if errors.Is(err, errUserExists) {
+			c.JSON(http.StatusConflict, gin.H{"error": "User already exists"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save user"})
 		return
 	}

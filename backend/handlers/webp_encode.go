@@ -18,6 +18,16 @@ func normalizeRasterToWebP(content []byte, contentType string, ext string) ([]by
 		return content, contentType, ext, false, nil
 	}
 
+	// 解码前查尺寸防解压炸弹：5MB 的 PNG 可声明数亿像素画布
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(content))
+	if err != nil {
+		return content, contentType, ext, false, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 ||
+		int64(cfg.Width)*int64(cfg.Height) > 16_000_000 {
+		return content, contentType, ext, false, fmt.Errorf("icon dimensions too large: %dx%d", cfg.Width, cfg.Height)
+	}
+
 	img, _, err := image.Decode(bytes.NewReader(content))
 	if err != nil {
 		return content, contentType, ext, false, err

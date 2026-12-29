@@ -148,7 +148,15 @@
     "sharedToAllDesc": "Une fois activé, ce groupe apparaît comme « groupe partagé » pour tous les utilisateurs : les utilisateurs connectés le voient en entier, les invités uniquement les éléments publics. Seul l'admin peut le gérer.",
     "accessCodeProtect": "Protection par code d'accès (groupe masqué)",
     "accessCodeProtectDescOn": "Une fois activé, ce groupe est masqué. Cliquez 3 fois sur le titre de la page et saisissez le code d'accès pour le déverrouiller et l'afficher.",
-    "accessCodeProtectDescOff": "Aucun code d'accès global défini : l'admin doit cliquer 3 fois sur le titre de la page pour en définir un."
+    "accessCodeProtectDescOff": "Aucun code d'accès global défini : l'admin doit cliquer 3 fois sur le titre de la page pour en définir un.",
+    "mobileLayout": "Disposition mobile",
+    "mobileLayoutDesc": "Mobile uniquement, bureau inchangé",
+    "mobileColumns": "Colonnes mobiles",
+    "auto": "Auto",
+    "mobileGap": "Espacement mobile",
+    "mobileCardSize": "Hauteur de carte mobile",
+    "mobileIconSize": "Taille d'icône mobile",
+    "resetAuto": "Réinitialiser en auto"
   },
   "edit": {
     "addBookmark": "Ajouter un nouvel élément",

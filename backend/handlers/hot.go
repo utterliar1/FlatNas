@@ -57,6 +57,10 @@ func BindHotHandlers(server *socketio.Server) {
 				go refreshHotAsync(server, t)
 				return
 			}
+			if !allowSocketFetch(s.RemoteAddr().String()) {
+				s.Emit("hot:error", map[string]interface{}{"type": t, "error": "rate limited"})
+				return
+			}
 			items, fetchErr := refreshHotData(t)
 			if fetchErr != nil || len(items) == 0 {
 				s.Emit("hot:error", map[string]interface{}{
@@ -140,6 +144,10 @@ func GetHot(c *gin.Context) {
 	cacheKey := buildHotCacheKey(t)
 	var cached []HotItem
 	hasCache, isFresh, _, err := sharedWidgetCache.Get(widgetCacheKindHot, cacheKey, &cached)
+	if force && hasCache && len(cached) > 0 && c.GetString("username") != "admin" &&
+		!allowForceRefresh("hot:"+t, 60*time.Second) {
+		force = false
+	}
 	if err == nil && hasCache && len(cached) > 0 && !force {
 		c.JSON(http.StatusOK, gin.H{"success": true, "data": cached, "cached": true})
 		if !isFresh {
@@ -191,7 +199,10 @@ func fetchWithHeaders(url string, headers map[string]string) ([]byte, int, error
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, (5<<20)+1))
+	if err == nil && len(body) > 5<<20 {
+		return nil, resp.StatusCode, fmt.Errorf("response too large")
+	}
 	if err != nil {
 		return nil, resp.StatusCode, err
 	}

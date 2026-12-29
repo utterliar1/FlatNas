@@ -148,7 +148,15 @@
     "sharedToAllDesc": "When enabled, this group appears as a \"Shared group\" to all users: logged-in users see it in full, while guests see only public items. Only admins can maintain it.",
     "accessCodeProtect": "Access-code protection (hidden group)",
     "accessCodeProtectDescOn": "When enabled, this group is hidden. Tap the page title 3 times and enter the access code to unlock and reveal it.",
-    "accessCodeProtectDescOff": "No global access code set yet: the admin should tap the page title 3 times to set one."
+    "accessCodeProtectDescOff": "No global access code set yet: the admin should tap the page title 3 times to set one.",
+    "mobileLayout": "Mobile layout",
+    "mobileLayoutDesc": "Phone only; desktop layout unaffected",
+    "mobileColumns": "Mobile columns",
+    "auto": "Auto",
+    "mobileGap": "Mobile gap",
+    "mobileCardSize": "Mobile card height",
+    "mobileIconSize": "Mobile icon size",
+    "resetAuto": "Reset to auto"
   },
   "edit": {
     "addBookmark": "Add New Item",

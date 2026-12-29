@@ -201,23 +201,6 @@ func normalizeVersion(v interface{}) int64 {
 	return 0
 }
 
-func removeSensitiveFields(value interface{}, keys map[string]struct{}) {
-	switch v := value.(type) {
-	case map[string]interface{}:
-		for k, item := range v {
-			if _, ok := keys[k]; ok {
-				delete(v, k)
-				continue
-			}
-			removeSensitiveFields(item, keys)
-		}
-	case []interface{}:
-		for _, item := range v {
-			removeSensitiveFields(item, keys)
-		}
-	}
-}
-
 func normalizeEmbeddedAssetString(raw string) (string, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if !strings.HasPrefix(trimmed, "data:image/") {
@@ -412,7 +395,9 @@ func GetData(c *gin.Context) {
 		return
 	}
 	userReadMs := time.Since(userReadStart).Milliseconds()
-	if normalizeEmbeddedAssetRefs(userData) {
+	// 访客请求不触发写盘：normalize 会把内嵌 data: 图片写入 icon-cache 并
+	// 回写用户文件，未授权请求不应能驱动写盘（H7）；访客直接拿到原样引用。
+	if !isGuest && normalizeEmbeddedAssetRefs(userData) {
 		if err := utils.WriteJSON(userFile, userData); err != nil {
 			log.Printf("GetData normalize write failed user=%s file=%s err=%v", username, userFile, err)
 		} else {
@@ -430,56 +415,10 @@ func GetData(c *gin.Context) {
 
 	filterStart := time.Now()
 	if isGuest {
-		// Filter public items manually in the map structure
-		// This is tricky with untyped map, but necessary to preserve data integrity
-		if groups, ok := userData["groups"].([]interface{}); ok {
-			var filteredGroups []interface{}
-			for _, g := range groups {
-				if groupMap, ok := g.(map[string]interface{}); ok {
-					if items, ok := groupMap["items"].([]interface{}); ok {
-						var publicItems []interface{}
-						for _, item := range items {
-							if itemMap, ok := item.(map[string]interface{}); ok {
-								if isPublic, ok := itemMap["isPublic"].(bool); ok && isPublic {
-									publicItems = append(publicItems, itemMap)
-								}
-							}
-						}
-						// Only keep group if it has public items (or maybe keep empty groups?)
-						// Previous logic: if len(publicItems) > 0 { ... }
-						if len(publicItems) > 0 {
-							groupMap["items"] = publicItems
-							filteredGroups = append(filteredGroups, groupMap)
-						}
-					}
-				}
-			}
-			userData["groups"] = filteredGroups
-		}
-
-		if widgets, ok := userData["widgets"].([]interface{}); ok {
-			var filteredWidgets []interface{}
-			for _, w := range widgets {
-				if widgetMap, ok := w.(map[string]interface{}); ok {
-					if isPublic, ok := widgetMap["isPublic"].(bool); ok && isPublic {
-						filteredWidgets = append(filteredWidgets, widgetMap)
-					}
-				}
-			}
-			userData["widgets"] = filteredWidgets
-		}
-
-		sensitiveKeys := map[string]struct{}{
-			"lanUrl":        {},
-			"backupLanUrls": {},
-			"lanHost":       {},
-			// appConfig 中的第三方服务密钥：访客不应获取，否则可被滥用/盗刷配额
-			"amapKey":            {},
-			"qweatherProjectId":  {},
-			"qweatherKeyId":      {},
-			"qweatherPrivateKey": {},
-		}
-		removeSensitiveFields(userData, sensitiveKeys)
+		// H9：访客响应改白名单构造（见 buildGuestDataView），不再是
+		// 「全量下发后删几个敏感键」的黑名单——appConfig 的
+		// customJs/customCss/密钥、rssFeeds、authVersion 等默认不下发。
+		userData = buildGuestDataView(userData, accessUnlocked)
 	}
 	filterMs := time.Since(filterStart).Milliseconds()
 
@@ -500,7 +439,7 @@ func GetData(c *gin.Context) {
 	// 注入共享分组（多用户共同的书签分组）：仅对「非管理员且已登录」的请求注入，
 	// 作为独立顶层键 sharedGroups，前端只读渲染，绝不写入用户自己的数据文件。
 	if sharedGroupsInjectedFor(username, isGuest) {
-		userData["sharedGroups"] = loadSharedGroups()
+		userData["sharedGroups"] = sanitizeSharedGroups(loadSharedGroups())
 	} else {
 		delete(userData, "sharedGroups")
 	}
@@ -519,7 +458,8 @@ func GetData(c *gin.Context) {
 	}
 
 	// Align memo widget data with memo files to avoid rollback on full refresh
-	if widgets, ok := userData["widgets"].([]interface{}); ok {
+	// 访客跳过：备忘正文已在白名单构造时清空，这里对齐会把真实备忘重新填回。
+	if widgets, ok := userData["widgets"].([]interface{}); ok && !isGuest {
 		for _, w := range widgets {
 			widgetMap, ok := w.(map[string]interface{})
 			if !ok {
@@ -633,6 +573,10 @@ func GetWidget(c *gin.Context) {
 					}
 				}
 				data, _ := widgetMap["data"]
+				if isGuest {
+					// 与 /api/data 访客视图一致地脱敏（密钥/备忘/脚本内容不下发）
+					data = sanitizeWidgetForGuest(widgetMap)["data"]
+				}
 				c.JSON(http.StatusOK, gin.H{"success": true, "data": data})
 				return
 			}
@@ -1063,6 +1007,10 @@ func SaveData(c *gin.Context) {
 	// 3. Handle Password Hashing
 	// Check if payload has a password string
 	if pwd, ok := payload["password"].(string); ok && pwd != "" {
+		if msg := validateNewPassword(pwd); msg != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": msg})
+			return
+		}
 		// Hash new password
 		hashed, err := utils.HashPassword(pwd)
 		if err != nil {
@@ -1305,13 +1253,13 @@ func SaveDefault(c *gin.Context) {
 		return
 	}
 
-	// Remove sensitive/user-specific data before saving as default
-	delete(userData, "password")
-	delete(userData, "username")
-	delete(userData, "created_at")
+	// H5：默认模板白名单脱敏（见 buildDefaultTemplate）——密钥、
+	// customJs/customCss、protected/shared 分组、authVersion 等不进模板，
+	// 否则每个新注册用户都会复制到管理员的和风私钥/高德 key 与隐藏分组。
+	template := buildDefaultTemplate(userData)
 
 	// Save to default.json
-	if err := utils.WriteJSON(config.DefaultFile, userData); err != nil {
+	if err := utils.WriteJSON(config.DefaultFile, template); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save default template"})
 		return
 	}
@@ -1327,11 +1275,14 @@ func ResetData(c *gin.Context) {
 	}
 
 	// Load default data
-	var defaultData map[string]interface{}
-	if err := utils.ReadJSON(config.DefaultFile, &defaultData); err != nil {
+	var rawDefault map[string]interface{}
+	if err := utils.ReadJSON(config.DefaultFile, &rawDefault); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Default template not found"})
 		return
 	}
+	// H5：存量模板可能仍含管理员密钥/protected 分组，重置前先脱敏，
+	// 否则普通用户点「重置」即可把管理员密钥复制进自己账号。
+	defaultData := buildDefaultTemplate(rawDefault)
 
 	// Determine user file
 	sysConfig := getCachedSystemConfig()
@@ -1349,6 +1300,10 @@ func ResetData(c *gin.Context) {
 	if currentData != nil {
 		if pwd, ok := currentData["password"]; ok {
 			defaultData["password"] = pwd
+		}
+		// 保留当前 authVersion，避免重置后改密吊销过的旧 JWT 复活
+		if av, ok := currentData["authVersion"]; ok {
+			defaultData["authVersion"] = av
 		}
 		if sysConfig.AuthMode == "single" && username == "admin" {
 			defaultData["username"] = "admin"
@@ -1430,6 +1385,16 @@ func UpdateSystemConfig(c *gin.Context) {
 			return
 		}
 		sysConfig.AccessUnlockTTL = int(f)
+	}
+
+	// 是否开放自助注册：缺省关闭，仅管理员可改；非法类型返回 400 避免静默忽略。
+	if raw, exists := payload["allowRegister"]; exists {
+		v, ok := raw.(bool)
+		if !ok {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "allowRegister must be a boolean"})
+			return
+		}
+		sysConfig.AllowRegister = v
 	}
 
 	if sysConfig.AuthMode != oldAuthMode {

@@ -167,7 +167,7 @@
     "positiveInteger": "仅支持正整数",
     "invalidValue": "数值无效",
     "latencyRange": "范围需在 20–30000 ms",
-    "passwordMin": "密码至少4位",
+    "passwordMin": "密码至少8位",
     "enterPassword": "请输入密码",
     "enterUsernamePassword": "请输入用户名和密码",
     "enterKey": "请输入密钥"
@@ -207,6 +207,8 @@
     "confirmResetInit": "请输入密码以确认恢复初始化",
     "confirmSaveDefault": "请输入密码以确认保存默认模板",
     "importSuccess": "导入成功！",
+    "importExecutableConfirm": "警告：导入文件包含可执行内容（{types}），如自定义 JS、组件脚本或不安全链接。\n\n点「确定」保留这些脚本导入（自定义 JS 免责声明将被重置，需重新同意后才会运行）；点「取消」剥离全部可执行内容后继续导入。仅当你完全信任该文件来源时才保留。",
+    "exportSecretsRedacted": "导出备份将默认脱敏：天气私钥、高德 Key、和风 Token、音乐账号密码/Token 等密钥不会写入备份文件，恢复备份后需重新填写。继续导出？",
     "importFailed": "导入失败，请检查文件格式是否为 JSON。",
     "licenseSuccess": "密钥导入成功，限制已解除",
     "licenseFailed": "导入失败",

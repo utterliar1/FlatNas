@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"flatnasgo-backend/config"
 	"flatnasgo-backend/utils"
@@ -407,8 +408,11 @@ func GetIP(c *gin.Context) {
 	refresh := strings.TrimSpace(c.Query("refresh"))
 	refreshed := false
 	if refresh == "1" || strings.EqualFold(refresh, "true") {
-		fetchIPAndCache()
-		refreshed = true
+		// H7：refresh 触发出站探测，60s 冷却内降级为缓存响应
+		if c.GetString("username") == "admin" || allowForceRefresh("ip:refresh", 60*time.Second) {
+			fetchIPAndCache()
+			refreshed = true
+		}
 	}
 
 	globalIPCache.Mutex.RLock()
@@ -606,6 +610,30 @@ func pingTCPProbe(target string, timeout time.Duration) (time.Duration, bool) {
 //  1. 严格校验 target，仅接受合法 IP 或主机名（防命令注入）。
 //  2. 使用纯 Go net.DialTimeout 实现 TCP 连通探测，不再调用系统 ping 命令。
 //  3. 配合路由层 OptionalAuth + 限流中间件防 SSRF 扫描。
+
+// resolvePublicPingTarget 为访客 ping 解析并校验目标：任一解析结果落在
+// 私网/特殊段即拒绝；通过时返回第一个公网 IP 供直接探测。
+func resolvePublicPingTarget(target string) (string, bool) {
+	if ip := stdnet.ParseIP(target); ip != nil {
+		if isBlockedIP(ip) {
+			return "", false
+		}
+		return ip.String(), true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	ips, err := stdnet.DefaultResolver.LookupIPAddr(ctx, target)
+	if err != nil || len(ips) == 0 {
+		return "", false
+	}
+	for _, item := range ips {
+		if isBlockedIP(item.IP) {
+			return "", false
+		}
+	}
+	return ips[0].IP.String(), true
+}
+
 func Ping(c *gin.Context) {
 	raw := c.Query("target")
 	if raw == "" {
@@ -618,6 +646,21 @@ func Ping(c *gin.Context) {
 			"error":   "Invalid target",
 		})
 		return
+	}
+
+	// H4：未登录访客禁止探测私网/特殊段目标，防止借 ping 扫描内网拓扑
+	//（容器网桥邻居、局域网、Tailscale 网段）。登录用户保留内网延迟检测功能。
+	// 主机名先解析并校验全部结果，探测时直接用已校验的 IP，避免 DNS 重绑定。
+	if c.GetString("username") == "" {
+		resolved, allowed := resolvePublicPingTarget(target)
+		if !allowed {
+			c.JSON(http.StatusForbidden, gin.H{
+				"success": false,
+				"error":   "Target not allowed for guests",
+			})
+			return
+		}
+		target = resolved
 	}
 
 	rtt, alive := pingTCPProbe(target, time.Second)

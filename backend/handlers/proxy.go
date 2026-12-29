@@ -18,6 +18,13 @@ import (
 
 const maxWallpaperResponseBytes = 20 << 20
 
+// H10：/proxy 请求/响应大小上限，防登录用户把实例当开放代理刷流量/内存。
+// 64MiB 响应足够 iframe 页面与 API 抓取；超限明确报错而非静默截断。
+const (
+	maxProxyRequestBytes  = 10 << 20
+	maxProxyResponseBytes = 64 << 20
+)
+
 func shouldDropProxyResponseHeader(header string) bool {
 	switch strings.ToLower(strings.TrimSpace(header)) {
 	case "content-security-policy",
@@ -152,8 +159,16 @@ func ProxyRequest(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Unsupported method"})
 		return
 	}
+	if c.Request.ContentLength > maxProxyRequestBytes {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Request body is too large"})
+		return
+	}
+	var requestBody io.Reader
+	if c.Request.Body != nil && c.Request.ContentLength != 0 {
+		requestBody = io.LimitReader(c.Request.Body, maxProxyRequestBytes+1)
+	}
 
-	req, err := http.NewRequestWithContext(c.Request.Context(), method, parsed.String(), c.Request.Body)
+	req, err := http.NewRequestWithContext(c.Request.Context(), method, parsed.String(), requestBody)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create request"})
 		return
@@ -183,6 +198,10 @@ func ProxyRequest(c *gin.Context) {
 		return
 	}
 	defer resp.Body.Close()
+	if resp.ContentLength > maxProxyResponseBytes {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Upstream response is too large"})
+		return
+	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		location := resp.Header.Get("Location")
 		if location == "" {
@@ -212,8 +231,11 @@ func ProxyRequest(c *gin.Context) {
 	c.Header("Cross-Origin-Opener-Policy", "unsafe-none")
 	c.Header("Cross-Origin-Embedder-Policy", "unsafe-none")
 	c.Header("Cross-Origin-Resource-Policy", "cross-origin")
+	// 不透传上游 Content-Length（可能与截断后实际长度不符），
+	// 由 Go 按实际写入分块发送；上面已对声明长度做上限检查。
+	c.Writer.Header().Del("Content-Length")
 	c.Status(resp.StatusCode)
-	_, err = io.Copy(c.Writer, resp.Body)
+	_, err = io.Copy(c.Writer, io.LimitReader(resp.Body, maxProxyResponseBytes))
 	if err != nil {
 		fmt.Printf("Error streaming response: %v\n", err)
 	}
@@ -456,6 +478,53 @@ func validateExternalHTTPURL(raw string) (*url.URL, error) {
 	return parsed, nil
 }
 
+// blockedSpecialNets 是 IsPrivate/IsLoopback 等标准判断覆盖不到的特殊段（H3）：
+// 0.0.0.0/8（含 0.0.0.0 本机语义）、CGNAT/Tailscale 100.64.0.0/10、
+// 文档/基准/保留段、NAT64 内嵌私网、IPv6 文档与丢弃段等。
+// 合法用途（天气/RSS/图标抓取公网地址）不受影响。
+var blockedSpecialNets = func() []*net.IPNet {
+	cidrs := []string{
+		"0.0.0.0/8",
+		"100.64.0.0/10",
+		"192.0.0.0/24",
+		"192.0.2.0/24",
+		"198.51.100.0/24",
+		"203.0.113.0/24",
+		"198.18.0.0/15",
+		"240.0.0.0/4",
+		"255.255.255.255/32",
+		"64:ff9b::/96",
+		"64:ff9b:1::/48",
+		"100::/64",
+		"2001:db8::/32",
+		"fec0::/10",
+	}
+	nets := make([]*net.IPNet, 0, len(cidrs))
+	for _, cidr := range cidrs {
+		if _, n, err := net.ParseCIDR(cidr); err == nil {
+			nets = append(nets, n)
+		}
+	}
+	return nets
+}()
+
 func isBlockedIP(ip net.IP) bool {
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
+	if ip == nil {
+		return true
+	}
+	// IPv4-mapped IPv6（::ffff:127.0.0.1）归一化后再判断，避免绕过。
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() ||
+		!ip.IsGlobalUnicast() {
+		return true
+	}
+	for _, n := range blockedSpecialNets {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }

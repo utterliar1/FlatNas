@@ -16,6 +16,13 @@ import OverlayMotion from "@/components/base/OverlayMotion.vue";
 import { DEFAULT_NETWORK_RULES, NETWORK_PRESET_RULES } from "@/utils/network";
 import { createDefaultWidgetList } from "@/utils/widgetUtils";
 import { toApiUrl } from "@/utils/runtimeUrls";
+import {
+  inspectImportedConfig,
+  redactConfigSecrets,
+  sanitizeImportedConfig,
+  safeHref,
+} from "@/utils/security";
+import { buildWeatherRequest } from "@/utils/weather";
 import daoliyuLogo from "@/assets/daoliyu.svg";
 
 const { t } = useI18n();
@@ -602,22 +609,22 @@ const testWeatherConnection = async (sourceOverride?: string) => {
   // Use "Shanghai" as a safe default for testing connectivity
   const city = "Shanghai";
   
-  let url = "";
-  if (source === "qweather") {
-    const projectId = store.appConfig.qweatherProjectId || "";
-    const keyId = store.appConfig.qweatherKeyId || "";
-    const privateKey = store.appConfig.qweatherPrivateKey || "";
-    url = `/api/weather?city=${encodeURIComponent(city)}&source=qweather&projectId=${encodeURIComponent(projectId)}&keyId=${encodeURIComponent(keyId)}&privateKey=${encodeURIComponent(privateKey)}`;
-  } else if (source === "amap") {
-    const key = store.appConfig.amapKey || "";
-    url = `/api/weather?city=${encodeURIComponent(city)}&source=amap&key=${encodeURIComponent(key)}`;
-  } else {
-    // Default / UAPI (OpenMeteo)
-    url = `/api/weather?city=${encodeURIComponent(city)}&source=uapi`;
-  }
+  // H8：密钥走 POST body，不再拼 URL query（字段名沿用原 query 参数名）
+  const weatherReq =
+    source === "qweather"
+      ? buildWeatherRequest({
+          city,
+          source,
+          projectId: store.appConfig.qweatherProjectId || "",
+          keyId: store.appConfig.qweatherKeyId || "",
+          privateKey: store.appConfig.qweatherPrivateKey || "",
+        })
+      : source === "amap"
+        ? buildWeatherRequest({ city, source, key: store.appConfig.amapKey || "" })
+        : buildWeatherRequest({ city, source: "uapi" });
 
   try {
-    const res = await fetch(url);
+    const res = await fetch(weatherReq.url, weatherReq.init);
     const j = await res.json();
     if (res.ok && j.success && j.data) {
       testWeatherResult.value = {
@@ -793,7 +800,7 @@ const handleLogin = async () => {
   }
 };
 const handleChangePassword = () => {
-  if (!newPasswordInput.value || newPasswordInput.value.length < 4) return alert(t('settings.validation.passwordMin'));
+  if (!newPasswordInput.value || newPasswordInput.value.length < 8) return alert(t('settings.validation.passwordMin'));
   requestAuth(async () => {
     store.changePassword(newPasswordInput.value);
     store.markDirty();
@@ -1080,7 +1087,8 @@ const openBrowserHelperHandshakeLink = () => {
     alert(t('settings.messages.loginFirst'));
     return;
   }
-  window.open(link, "_blank", "noopener,noreferrer");
+  const safeLink = safeHref(link);
+  if (safeLink) window.open(safeLink, "_blank", "noopener,noreferrer");
 };
 
 const copyWebhookUrl = () => {
@@ -1199,14 +1207,17 @@ const handleExport = async () => {
     // 强制立即保存，确保后端数据也是最新的
     store.markDirty();
 
-    const backupData = {
+    // 导出默认脱敏：天气私钥/高德 key/和风 token、音乐账号密码/token 等
+    // 密钥字段不写入备份文件（恢复时需重新填写），避免分享备份即泄密
+    if (!confirm(t('settings.messages.exportSecretsRedacted'))) return;
+    const backupData = redactConfigSecrets({
       items: store.items,
       widgets: store.widgets,
       appConfig: store.appConfig,
       groups: store.groups,
       rssFeeds: store.rssFeeds,
       rssCategories: store.rssCategories,
-    };
+    });
     const jsonString = JSON.stringify(backupData, null, 2);
     const blob = new Blob([jsonString], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -1288,12 +1299,14 @@ const handleFileChange = (event: Event) => {
   const reader = new FileReader();
   reader.onload = async (e: ProgressEvent<FileReader>) => {
     let sunPanelItemsNeedingIcons: NavItem[] = [];
+    let isSunPanelImport = false;
     try {
       const content = e.target?.result as string;
       let data = JSON.parse(content);
 
       // SunPanel format support
       if (Array.isArray(data.icons)) {
+        isSunPanelImport = true;
         const newGroups: NavGroup[] = data.icons.map(
           (
             g: {
@@ -1369,7 +1382,21 @@ const handleFileChange = (event: Event) => {
           { id: Date.now().toString(), title: "默认分组", items: items },
         ];
       }
-      if ("password" in data) {
+      if (!isSunPanelImport) {
+        // F1/F3 止血：导入文件可能携带可执行内容（customJs、组件 js/html、
+        // iframe javascript: URL、SVG 脚本等）。先扫描，命中则强制用户确认：
+        // 确认才保留脚本（且 customJs 免责声明仍重置、需重新同意才运行），
+        // 取消则剥离可执行内容后继续导入。SunPanel 分支的数据由本机现有
+        // 配置拼装（非文件内容），不做此处理，其链接由渲染层 safeHref 拦截。
+        const findings = inspectImportedConfig(data);
+        let keepExecutable = false;
+        if (findings.length > 0) {
+          keepExecutable = confirm(
+            t('settings.messages.importExecutableConfirm', { types: findings.join(", ") }),
+          );
+        }
+        data = sanitizeImportedConfig(data, { keepExecutable }).data;
+      } else if ("password" in data) {
         delete data.password;
       }
 

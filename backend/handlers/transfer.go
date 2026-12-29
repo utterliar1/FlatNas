@@ -43,6 +43,146 @@ type DownloadClaims struct {
 	jwt.RegisteredClaims
 }
 
+// --- H6：transfer 文件 serving 安全 ---
+// 上传文件与站点同源，内联返回 html/svg/js 等类型等于存储型 XSS
+// （管理员点开即可窃取 localStorage 中的 JWT）。策略：
+//   - 危险扩展名上传时强制改名为 .bin 落盘（原文件名保留在 index 展示）；
+//   - 下载（?download=1）一律 attachment + nosniff + CSP sandbox；
+//   - 无 download 参数时仅白名单安全类型（图片/音视频/PDF）可内联，
+//     且显式 Content-Type + nosniff + CSP sandbox，浏览器不得嗅探改判；
+//   - 其余类型一律 attachment + application/octet-stream。
+var dangerousTransferExts = map[string]struct{}{
+	".html": {}, ".htm": {}, ".xhtml": {}, ".shtml": {}, ".hta": {},
+	".svg": {}, ".xml": {}, ".xsl": {}, ".xslt": {},
+	".js": {}, ".mjs": {}, ".cjs": {}, ".json": {}, ".wasm": {},
+	".php": {}, ".asp": {}, ".aspx": {}, ".jsp": {}, ".jspx": {},
+	".cfm": {}, ".pl": {}, ".cgi": {}, ".py": {}, ".rb": {},
+	".sh": {}, ".bash": {}, ".bat": {}, ".cmd": {}, ".ps1": {},
+	".vbs": {}, ".wsf": {}, ".wsh": {}, ".scr": {}, ".com": {},
+	".exe": {}, ".dll": {}, ".msi": {}, ".jar": {}, ".war": {},
+	".swf": {}, ".xaml": {}, ".url": {}, ".lnk": {}, ".reg": {},
+	".action": {}, ".do": {},
+}
+
+// safeInlineTransferTypes 可内联预览的扩展名 → 显式 Content-Type。
+// .svg 不在列：即便 CSP sandbox 能挡脚本，内联 SVG 仍是历史 XSS 高发面，
+// 预览走缩略图（JPEG）或 blob 即可，下载为 attachment。
+var safeInlineTransferTypes = map[string]string{
+	".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+	".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
+	".ico": "image/x-icon", ".avif": "image/avif",
+	".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
+	".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg",
+	".m4a": "audio/mp4", ".flac": "audio/flac",
+	".pdf": "application/pdf",
+	".txt": "text/plain; charset=utf-8",
+}
+
+// storedTransferExt 返回落盘用的扩展名：危险/无扩展名/异常扩展名一律 .bin，
+// 其余保留小写扩展名（仅字母数字，长度 ≤10）。
+func storedTransferExt(filename string) string {
+	ext := strings.ToLower(filepath.Ext(filename))
+	if ext == "" {
+		return ".bin"
+	}
+	if _, dangerous := dangerousTransferExts[ext]; dangerous {
+		return ".bin"
+	}
+	if len(ext) > 11 {
+		return ".bin"
+	}
+	for _, r := range ext[1:] {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') {
+			return ".bin"
+		}
+	}
+	return ext
+}
+
+func isDangerousTransferName(filename string) bool {
+	ext := strings.ToLower(filepath.Ext(filename))
+	_, dangerous := dangerousTransferExts[ext]
+	return dangerous
+}
+
+// contentDispositionHeader 构造带 RFC 5987 编码文件名的 Content-Disposition，
+// 避免原始文件名中的引号/换行注入响应头。
+func contentDispositionHeader(disposition, filename string) string {
+	name := filepath.Base(strings.TrimSpace(filename))
+	if name == "" || name == "." {
+		name = "download"
+	}
+	var ascii strings.Builder
+	for _, r := range name {
+		if r >= 0x20 && r < 0x7f && r != '"' && r != '\\' {
+			ascii.WriteRune(r)
+		} else {
+			ascii.WriteRune('_')
+		}
+	}
+	return disposition + `; filename="` + ascii.String() + `"; filename*=UTF-8''` + url.PathEscape(name)
+}
+
+// transferItemByFilename 按落盘文件名查 index 条目（原文件名/类型/属主）。
+func transferItemByFilename(filename string) (models.TransferItem, bool) {
+	var data models.TransferData
+	if err := utils.ReadJSON(getTransferIndexFile(), &data); err != nil {
+		return models.TransferItem{}, false
+	}
+	for _, item := range data.Items {
+		if item.Type == "file" && item.File != nil && filepath.Base(item.File.Url) == filename {
+			return item, true
+		}
+	}
+	return models.TransferItem{}, false
+}
+
+// --- H10：transfer 配额 ---
+// 单文件上限已有 2GB，但总量无上限时登录用户可填满磁盘。
+// 默认每用户 10GiB / 1000 个文件条目，admin 放宽 5 倍（单人实例
+// 管理员即主要使用者，避免正常使用被卡）；变量形式便于测试调整。
+var (
+	maxTransferBytesPerUser = int64(10 << 30)
+	maxTransferItemsPerUser = 1000
+)
+
+func transferQuotaFor(username string) (maxBytes int64, maxItems int) {
+	maxBytes = maxTransferBytesPerUser
+	maxItems = maxTransferItemsPerUser
+	if username == "admin" {
+		maxBytes *= 5
+		maxItems *= 5
+	}
+	return maxBytes, maxItems
+}
+
+func transferUsage(username string) (totalBytes int64, fileItems int) {
+	var data models.TransferData
+	if err := utils.ReadJSON(getTransferIndexFile(), &data); err != nil {
+		return 0, 0
+	}
+	for _, item := range data.Items {
+		if item.Sender != username || item.Type != "file" || item.File == nil {
+			continue
+		}
+		fileItems++
+		if item.File.Size > 0 {
+			totalBytes += item.File.Size
+		}
+	}
+	return totalBytes, fileItems
+}
+
+// checkTransferQuota 返回 false 表示加上 incomingBytes 后超配额。
+func checkTransferQuota(username string, incomingBytes int64) bool {
+	maxBytes, maxItems := transferQuotaFor(username)
+	usedBytes, usedItems := transferUsage(username)
+	if usedItems >= maxItems {
+		return false
+	}
+	return usedBytes+incomingBytes <= maxBytes
+}
+
 func getTransferDir() string {
 	return filepath.Join(config.DocDir, "transfer")
 }
@@ -181,6 +321,18 @@ func generateTransferThumbs(srcPath, filename string, sizes []int) (map[string]s
 	}
 	defer in.Close()
 
+	// 解码前先查尺寸，防图片解压炸弹（小文件声明超大画布）OOM
+	cfg, _, err := image.DecodeConfig(in)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 12000 || cfg.Height > 12000 ||
+		int64(cfg.Width)*int64(cfg.Height) > 50_000_000 {
+		return nil, fmt.Errorf("image dimensions too large: %dx%d", cfg.Width, cfg.Height)
+	}
+	if _, err := in.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
 	src, _, err := image.Decode(in)
 	if err != nil {
 		return nil, err
@@ -249,6 +401,9 @@ func GetTransferItems(c *gin.Context) {
 		if l, err := strconv.Atoi(limitStr); err == nil && l > 0 {
 			limit = l
 		}
+	}
+	if limit > 500 {
+		limit = 500
 	}
 
 	var data models.TransferData
@@ -332,6 +487,10 @@ func SendText(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid JSON"})
 		return
 	}
+	if len(req.Text) > 100000 {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Text is too large"})
+		return
+	}
 
 	item := models.TransferItem{
 		ID:        fmt.Sprintf("%d", time.Now().UnixNano()),
@@ -399,6 +558,15 @@ func UploadInit(c *gin.Context) {
 	}
 
 	username := c.GetString("username")
+	if username == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+		return
+	}
+	// H10 总量配额：init 时先查，避免传完 2GB 才发现超额
+	if !checkTransferQuota(username, req.Size) {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Transfer storage quota exceeded"})
+		return
+	}
 	uploadId := fmt.Sprintf("%x", time.Now().UnixNano()) // Simple ID
 
 	totalChunks := int((req.Size + req.ChunkSize - 1) / req.ChunkSize)
@@ -580,7 +748,9 @@ func UploadComplete(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to finalize upload"})
 		return
 	}
-	finalName := fmt.Sprintf("%x%s", randBytes, filepath.Ext(session.FileName))
+	// H6：危险扩展名（html/svg/js 等）强制改名为 .bin 落盘，
+	// 原文件名只保留在 index 展示，下载时走 attachment。
+	finalName := fmt.Sprintf("%x%s", randBytes, storedTransferExt(session.FileName))
 
 	finalPath := filepath.Join(getUploadsDir(), finalName)
 	ensureDir(getUploadsDir())
@@ -628,6 +798,11 @@ func UploadComplete(c *gin.Context) {
 	os.RemoveAll(chunkDir)
 	os.Remove(sessionFile)
 
+	mimeType := session.Mime
+	if isDangerousTransferName(session.FileName) {
+		mimeType = "application/octet-stream"
+	}
+
 	// Add to index
 	item := models.TransferItem{
 		ID:        fmt.Sprintf("%d", time.Now().UnixNano()),
@@ -637,12 +812,12 @@ func UploadComplete(c *gin.Context) {
 		File: &models.TransferFile{
 			Name: session.FileName,
 			Size: session.Size,
-			Type: session.Mime,
+			Type: mimeType,
 			Url:  "/api/transfer/file/" + finalName,
 		},
 	}
 
-	if strings.HasPrefix(strings.ToLower(session.Mime), "image/") {
+	if strings.HasPrefix(strings.ToLower(mimeType), "image/") && storedTransferExt(session.FileName) != ".bin" {
 		thumbs, err := generateTransferThumbs(finalPath, finalName, []int{64, 128, 256})
 		if err != nil {
 			log.Printf("transfer thumb generation failed for %s: %v", finalName, err)
@@ -652,13 +827,25 @@ func UploadComplete(c *gin.Context) {
 		}
 	}
 
+	// 并发上传可能同时通过 init 配额检查，完成时在锁内复查总量，
+	// 超额则删除已组装文件，不写入 index。
+	transferIndexMutex.Lock()
+	if !checkTransferQuota(username, session.Size) {
+		transferIndexMutex.Unlock()
+		os.Remove(finalPath)
+		removeTransferThumbs(finalName)
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Transfer storage quota exceeded"})
+		return
+	}
 	var data models.TransferData
 	utils.ReadJSON(getTransferIndexFile(), &data)
 	if data.Items == nil {
 		data.Items = []models.TransferItem{}
 	}
 	data.Items = append([]models.TransferItem{item}, data.Items...)
-	if err := utils.WriteJSON(getTransferIndexFile(), data); err != nil {
+	writeErr := utils.WriteJSON(getTransferIndexFile(), data)
+	transferIndexMutex.Unlock()
+	if writeErr != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save item"})
 		return
 	}
@@ -836,6 +1023,33 @@ func ServeFile(c *gin.Context) {
 		return
 	}
 	path := filepath.Join(getUploadsDir(), filename)
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+
+	originalName := filename
+	if item, ok := transferItemByFilename(filename); ok && item.File != nil && item.File.Name != "" {
+		originalName = item.File.Name
+	}
+
+	// H6：默认与下载一律 attachment；仅当未带 download 参数且扩展名在
+	// 安全白名单内时才允许内联预览（图片/音视频/PDF/纯文本），
+	// 且显式 Content-Type + nosniff + CSP sandbox 三件套。
+	// 存量危险文件（修复前上传的 .html/.svg）不在白名单内，自动变下载。
+	ext := strings.ToLower(filepath.Ext(filename))
+	download := c.Query("download") == "1" || strings.EqualFold(c.Query("download"), "true")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
+	c.Header("Cache-Control", "private, no-store")
+	if inlineType, ok := safeInlineTransferTypes[ext]; ok && !download {
+		c.Header("Content-Type", inlineType)
+		c.Header("Content-Disposition", contentDispositionHeader("inline", originalName))
+	} else {
+		c.Header("Content-Type", "application/octet-stream")
+		c.Header("Content-Disposition", contentDispositionHeader("attachment", originalName))
+	}
 	c.File(path)
 }
 
@@ -864,9 +1078,13 @@ func ServeThumb(c *gin.Context) {
 	}
 
 	etag := fmt.Sprintf(`W/"%x-%x"`, info.Size(), info.ModTime().UnixNano())
-	c.Header("Cache-Control", "public, max-age=31536000, immutable")
+	// 缩略图是私有文件（需属主校验），不得 public 缓存
+	c.Header("Cache-Control", "private, max-age=31536000, immutable")
 	c.Header("ETag", etag)
 	c.Header("Content-Type", "image/jpeg")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
+	c.Header("Content-Disposition", contentDispositionHeader("inline", filename+".jpg"))
 	if c.GetHeader("If-None-Match") == etag {
 		c.Status(http.StatusNotModified)
 		return
@@ -965,8 +1183,13 @@ func RegenerateThumbs(c *gin.Context) {
 		"errors":    []string{},
 	}
 
+	username := c.GetString("username")
 	for i := range data.Items {
 		if data.Items[i].Type != "file" || data.Items[i].File == nil {
+			continue
+		}
+		// 非管理员只能重生成自己的缩略图，避免任意登录用户触发全量解码
+		if username != "admin" && data.Items[i].Sender != username {
 			continue
 		}
 

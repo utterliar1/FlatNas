@@ -234,7 +234,28 @@ init_data_dir() {
   
   # 修正权限
   chown -R "${APP_USER}:${APP_USER}" "${dest_path}"
-  chmod -R 755 "${dest_path}"
+  # H11：禁止对已有数据目录递归 chmod 755——升级时会把 secret.key 与含
+  # 密码哈希/访问码的 data 文件改成全局可读。只收紧目录本身与敏感文件：
+  # 数据目录 750（服务用户可读写、组可读、其他人无权限），其余目录
+  #（music/PC/APP/doc）755；文件权限不递归修改，secret.key 单独 600，
+  # data 目录下已知敏感 JSON 单独 600（不存在则跳过）。
+  if [ "${src_name}" = "data" ]; then
+    chmod 750 "${dest_path}"
+    for sensitive in secret.key data.json system.json default.json widget_cache.json asset_meta.json custom_scripts.json license.key; do
+      if [ -f "${dest_path}/${sensitive}" ]; then
+        chmod 600 "${dest_path}/${sensitive}"
+      fi
+    done
+    if [ -d "${dest_path}/users" ]; then
+      chmod 750 "${dest_path}/users"
+      find "${dest_path}/users" -maxdepth 1 -type f -name '*.json' -exec chmod 600 {} + 2>/dev/null || true
+    fi
+    if [ -d "${dest_path}/config_versions" ]; then
+      chmod 750 "${dest_path}/config_versions"
+    fi
+  else
+    chmod 755 "${dest_path}"
+  fi
 }
 
 write_systemd_service() {

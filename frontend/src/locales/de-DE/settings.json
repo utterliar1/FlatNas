@@ -167,7 +167,7 @@
     "positiveInteger": "Nur positive Ganzzahlen erlaubt",
     "invalidValue": "Ungültiger Wert",
     "latencyRange": "Bereich muss 20-30000 ms sein",
-    "passwordMin": "Passwort muss mindestens 4 Zeichen lang sein",
+    "passwordMin": "Passwort muss mindestens 8 Zeichen lang sein",
     "enterPassword": "Bitte Passwort eingeben",
     "enterUsernamePassword": "Bitte Benutzername und Passwort eingeben",
     "enterKey": "Bitte Schlüssel eingeben"
@@ -207,6 +207,8 @@
     "confirmResetInit": "Passwort eingeben, um Werkseinstellungen zu bestätigen",
     "confirmSaveDefault": "Passwort eingeben, um als Standardvorlage zu speichern",
     "importSuccess": "Import erfolgreich!",
+    "importExecutableConfirm": "Warnung: Die Importdatei enthält ausführbaren Inhalt ({types}), z. B. benutzerdefiniertes JS, Widget-Skripte oder unsichere Links.\n\nOK behält diese Skripte (der Custom-JS-Haftungsausschluss wird zurückgesetzt und muss erneut akzeptiert werden), Abbrechen entfernt allen ausführbaren Inhalt und importiert weiter. Nur behalten, wenn Sie der Quelle vollständig vertrauen.",
+    "exportSecretsRedacted": "Die exportierte Sicherung wird standardmäßig bereinigt: Geheimnisse wie der Wetter-Privatschlüssel, AMap-Key, QWeather-Token und Musik-Kontopasswort/Token werden nicht in die Sicherungsdatei geschrieben und müssen nach dem Wiederherstellen erneut eingegeben werden. Weiter exportieren?",
     "importFailed": "Import fehlgeschlagen. Bitte prüfen Sie, ob das Dateiformat JSON ist.",
     "licenseSuccess": "Lizenzschlüssel importiert, Einschränkungen aufgehoben",
     "licenseFailed": "Import fehlgeschlagen",

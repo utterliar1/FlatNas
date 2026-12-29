@@ -7,6 +7,7 @@ import {
   getFallbackCity,
   safeReadCachedCity,
   safeWriteCachedCity,
+  buildWeatherRequest,
 } from "@/utils/weather";
 import { useResumeRefresh } from "@/composables/useResumeRefresh";
 
@@ -134,18 +135,21 @@ export function useWeather(opts: UseWeatherOptions) {
     return { city, source };
   };
 
-  const buildWeatherUrl = (city: string) => {
+  // H8：密钥走 POST body，不再拼 URL query（字段名沿用原 query 参数名）
+  const buildWeatherFetch = (city: string) => {
     const weatherSource = store.appConfig.weatherSource || "uapi";
-    const key = store.appConfig.amapKey || "";
-    const projectId = store.appConfig.qweatherProjectId || "";
-    const keyId = store.appConfig.qweatherKeyId || "";
-    const privateKey = store.appConfig.qweatherPrivateKey || "";
-
-    let url = `/api/weather?city=${encodeURIComponent(city)}&source=${weatherSource}&key=${encodeURIComponent(key)}`;
-    if (weatherSource === "qweather") {
-      url += `&projectId=${encodeURIComponent(projectId)}&keyId=${encodeURIComponent(keyId)}&privateKey=${encodeURIComponent(privateKey)}`;
-    }
-    return url;
+    return buildWeatherRequest({
+      city,
+      source: weatherSource,
+      key: store.appConfig.amapKey || "",
+      ...(weatherSource === "qweather"
+        ? {
+            projectId: store.appConfig.qweatherProjectId || "",
+            keyId: store.appConfig.qweatherKeyId || "",
+            privateKey: store.appConfig.qweatherPrivateKey || "",
+          }
+        : {}),
+    });
   };
 
   const fetchWeather = async (_force = false) => {
@@ -179,7 +183,9 @@ export function useWeather(opts: UseWeatherOptions) {
 
     try {
       const timeoutTimer = setTimeout(() => controller.abort(), 8000);
-      const res = await fetch(buildWeatherUrl(city), {
+      const weatherReq = buildWeatherFetch(city);
+      const res = await fetch(weatherReq.url, {
+        ...weatherReq.init,
         signal: controller.signal,
         cache: "no-store",
       });

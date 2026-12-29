@@ -62,9 +62,23 @@ const handleReset = () => {
       backgroundBlur: undefined,
       backgroundMask: undefined,
       autoHideTitle: undefined,
+      mobileColumns: undefined,
+      mobileGridGap: undefined,
+      mobileCardSize: undefined,
+      mobileIconSize: undefined,
     });
   }
 };
+
+// 移动端栏数：0 = 自动；垂直手动 2–5，水平手动 1–3（与上游 2.0.3 一致）
+const mobileColumnOptions = computed(() => {
+  const horizontal = (group.value?.cardLayout || store.appConfig.cardLayout) === "horizontal";
+  return horizontal ? [0, 1, 2, 3] : [0, 2, 3, 4, 5];
+});
+const currentMobileColumns = computed(() => {
+  const raw = group.value?.mobileColumns;
+  return typeof raw === "number" && raw > 0 ? Math.round(raw) : 0;
+});
 
 const handleBatchPublish = () => {
   if (!group.value) return;
@@ -386,6 +400,60 @@ const bgAlpha = computed({
                 step="2"
                 class="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-blue-400"
               />
+            </div>
+
+            <!-- Mobile Layout（仅手机端，零影响桌面） -->
+            <div class="border-t border-dashed border-gray-100 pt-4">
+              <div class="flex items-center justify-between mb-1">
+                <label class="text-xs font-bold text-gray-500">📱 {{ t("common.groups.mobileLayout") }}</label>
+                <button
+                  v-if="group.mobileColumns || group.mobileGridGap || group.mobileCardSize || group.mobileIconSize"
+                  @click="updateGroup({ mobileColumns: undefined, mobileGridGap: undefined, mobileCardSize: undefined, mobileIconSize: undefined })"
+                  class="text-[10px] text-blue-500 hover:text-blue-700"
+                >
+                  {{ t("common.groups.resetAuto") }}
+                </button>
+              </div>
+              <p class="text-[10px] text-gray-400 mb-3">{{ t("common.groups.mobileLayoutDesc") }}</p>
+
+              <label class="text-xs font-bold text-gray-500 mb-2 block">{{ t("common.groups.mobileColumns") }}</label>
+              <div class="flex gap-1 bg-gray-100 p-1 rounded-lg mb-4">
+                <button
+                  v-for="cols in mobileColumnOptions"
+                  :key="cols"
+                  @click="updateGroup({ mobileColumns: cols > 0 ? cols : undefined })"
+                  class="flex-1 py-1.5 text-xs rounded-md transition-all"
+                  :class="
+                    currentMobileColumns === cols
+                      ? 'bg-white shadow-sm text-blue-600 font-bold'
+                      : 'text-gray-500 hover:text-gray-700'
+                  "
+                >
+                  {{ cols === 0 ? t("common.groups.auto") : cols }}
+                </button>
+              </div>
+
+              <div v-for="field in ([
+                { key: 'mobileGridGap', label: 'common.groups.mobileGap', min: 4, max: 24, step: 2, fallback: 10 },
+                { key: 'mobileCardSize', label: 'common.groups.mobileCardSize', min: 56, max: 160, step: 4, fallback: 88 },
+                { key: 'mobileIconSize', label: 'common.groups.mobileIconSize', min: 20, max: 80, step: 2, fallback: 42 },
+              ] as const)" :key="field.key" class="mb-3">
+                <div class="flex justify-between mb-1">
+                  <label class="text-xs font-bold text-gray-500">{{ t(field.label) }}</label>
+                  <span class="text-xs font-mono text-blue-600 bg-blue-50 px-1.5 rounded">
+                    {{ group[field.key] != null ? group[field.key] + 'px' : t("common.groups.auto") }}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  :value="group[field.key] ?? field.fallback"
+                  @input="(e) => updateGroup({ [field.key]: parseInt((e.target as HTMLInputElement).value) })"
+                  :min="field.min"
+                  :max="field.max"
+                  :step="field.step"
+                  class="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-blue-400"
+                />
+              </div>
             </div>
           </div>
         </div>

@@ -93,3 +93,35 @@ export function formatLocationSource(source: "auto" | "manual" | "cache" | "fall
       return source;
   }
 }
+
+// ─── /api/weather 请求构造（H8：密钥走 POST body，不再拼 URL query）────────
+// 字段名沿用原 query 参数名：city / source / key / projectId / keyId /
+// privateKey。未传（undefined）的字段不出现在 body 中，与原 query 行为一致
+// （如 uapi 不带 key、非 qweather 不带 projectId/keyId/privateKey）。
+export interface WeatherRequestParams {
+  city: string;
+  source: string;
+  key?: string;
+  projectId?: string;
+  keyId?: string;
+  privateKey?: string;
+}
+
+export function buildWeatherRequest(params: WeatherRequestParams): {
+  url: string;
+  init: RequestInit;
+} {
+  const body: Record<string, string> = { city: params.city, source: params.source };
+  if (params.key !== undefined) body.key = params.key;
+  if (params.projectId !== undefined) body.projectId = params.projectId;
+  if (params.keyId !== undefined) body.keyId = params.keyId;
+  if (params.privateKey !== undefined) body.privateKey = params.privateKey;
+  return {
+    url: "/api/weather",
+    init: {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+  };
+}

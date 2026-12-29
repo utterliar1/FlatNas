@@ -5,6 +5,7 @@ import { useMainStore } from "../stores/main";
 import { VueDraggable } from "vue-draggable-plus";
 import type { RssFeed, WidgetConfig } from "@/types";
 import { useResumeRefresh } from "@/composables/useResumeRefresh";
+import { safeHref } from "@/utils/security";
 
 defineProps<{ widget: WidgetConfig }>();
 
@@ -308,8 +309,9 @@ const handleHorizontalScroll = (e: WheelEvent) => {
           <a
             v-for="(item, index) in list"
             :key="index"
-            :href="item.link"
+            :href="safeHref(item.link) || undefined"
             target="_blank"
+            rel="noopener noreferrer"
             class="block px-3 py-2 hover:bg-white/10 transition-colors group/item border-b border-white/10 last:border-0"
           >
             <div

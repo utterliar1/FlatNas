@@ -7,6 +7,7 @@ import { useDevice } from "@/composables/useDevice";
 import MemoEditor from "./Memo/MemoEditor.vue";
 import MemoToolbar from "./Memo/MemoToolbar.vue";
 import { useMemoPersistence, type MemoVersion } from "./Memo/useMemoPersistence";
+import { sanitizeMemoHtml } from "@/utils/security";
 
 const props = defineProps<{ widget: WidgetConfig }>();
 const { t } = useI18n();
@@ -120,7 +121,7 @@ const syncLocalFromEditorIfRich = () => {
   if (mode.value !== "rich") return;
   const root = (editorRef.value as unknown as { editorRef?: HTMLDivElement | null })?.editorRef;
   if (!root) return;
-  const html = root.innerHTML || "";
+  const html = sanitizeMemoHtml(root.innerHTML || "");
   if (html !== localData.value) {
     localData.value = html;
   }
@@ -144,13 +145,21 @@ const toggleMode = () => {
   if (mode.value === "rich") {
     // rich → simple: strip HTML tags, keep plain text
     const tmp = document.createElement("div");
-    tmp.innerHTML = localData.value;
+    tmp.innerHTML = sanitizeMemoHtml(localData.value);
     localData.value = tmp.textContent || tmp.innerText || "";
   } else {
     // simple → rich: wrap plain text lines in <p> tags if not already HTML
     const text = localData.value;
     if (text && !/<[a-z][\s\S]*>/i.test(text)) {
-      localData.value = text.split("\n").map((line) => `<p>${line || "<br>"}</p>`).join("");
+      // 纯文本逐行转义后再拼 <p>，避免文本中的 <...> 被当作 HTML 执行/渲染
+      const escapeHtml = (s: string) =>
+        s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      localData.value = text
+        .split("\n")
+        .map((line) => `<p>${line ? escapeHtml(line) : "<br>"}</p>`)
+        .join("");
+    } else if (text) {
+      localData.value = sanitizeMemoHtml(text);
     }
   }
   mode.value = mode.value === "simple" ? "rich" : "simple";
@@ -183,11 +192,16 @@ const parsePayload = (payload: unknown) => {
     }
   }
 
+  // 富文本内容（远端/导入/共享）进入本地前先净化；simple 模式纯文本不处理
+  if (nextMode === "rich" || (!nextMode && /<[a-z][\s\S]*>/i.test(content))) {
+    content = sanitizeMemoHtml(content);
+  }
   return { content, serverTs: nextServerTs, mode: nextMode };
 };
 
 const buildPayload = () => ({
-  content: localData.value,
+  // 保存到服务端/广播前再净化一次（simple 纯文本原样）
+  content: mode.value === "rich" ? sanitizeMemoHtml(localData.value) : localData.value,
   server_ts: serverTs.value,
   mode: mode.value,
 });
@@ -817,7 +831,7 @@ const createNewMemo = async () => {
 };
 
 const applyVersion = async (version: MemoVersion) => {
-  localData.value = version.content;
+  localData.value = version.mode === "rich" ? sanitizeMemoHtml(version.content) : version.content;
   mode.value = version.mode;
   await saveToIndexedDB();
   saveToServer(true);
@@ -925,6 +939,10 @@ loadFromIndexedDB().then(async () => {
   // auto-correct to "rich" so the contenteditable renders it instead of showing raw tags
   if (mode.value === "simple" && localData.value && /<[a-z][\s\S]*>/i.test(localData.value)) {
     mode.value = "rich";
+  }
+  // IndexedDB / widget.data 载入的富文本先净化再渲染与回存
+  if (mode.value === "rich" && localData.value) {
+    localData.value = sanitizeMemoHtml(localData.value);
   }
   await refreshVersions();
 });

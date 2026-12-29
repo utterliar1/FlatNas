@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import type { WidgetConfig } from "@/types";
 import { useElementSize } from "@vueuse/core";
 import { useMainStore } from "../stores/main";
+import { safeHref } from "@/utils/security";
 
 const props = defineProps<{
   widget: WidgetConfig;
@@ -46,13 +47,14 @@ const rawTargetUrl = computed(() => {
   return props.isLanMode ? effectiveLan : effectiveWan;
 });
 
-const isBlocked = computed(() => false);
+// javascript:/data: 等非 http(s) 的 iframe 地址一律拦截（导入配置可携带）
+const isBlocked = computed(() => !!rawTargetUrl.value && !safeHref(rawTargetUrl.value));
 
 const currentUrl = computed(() => {
   if (isBlocked.value) {
     return "";
   }
-  const url = rawTargetUrl.value;
+  const url = safeHref(rawTargetUrl.value);
   if (props.widget.data?.useProxy && url) {
     return `/proxy?url=${encodeURIComponent(url)}`;
   }
@@ -219,7 +221,7 @@ watch(
 
       <a
         v-if="currentUrl"
-        :href="currentUrl"
+        :href="safeHref(currentUrl) || undefined"
         target="_blank"
         rel="noopener noreferrer"
         class="p-1.5 bg-black/40 dark:bg-gray-700/60 text-white rounded-full hover:bg-blue-500/80 dark:hover:bg-blue-600/80 backdrop-blur-md transition-colors shadow-sm flex items-center justify-center border border-white/20"

@@ -236,7 +236,7 @@ const fetchWeather = async () => {
   try {
     // If city is empty, try IP location
     if (!city) {
-      const ipRes = await fetch(`/api/amap/ip?key=${apiKey}`);
+      const ipRes = await fetch(`/api/amap/ip`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: apiKey }) });
       const ipData = await ipRes.json();
       if (ipData.status === "1" && ipData.adcode) {
         city = ipData.adcode;
@@ -248,8 +248,8 @@ const fetchWeather = async () => {
 
     // Fetch Forecast and Live weather in parallel
     const [forecastRes, liveRes] = await Promise.all([
-      fetch(`/api/amap/weather?city=${city}&key=${apiKey}&extensions=all`),
-      fetch(`/api/amap/weather?city=${city}&key=${apiKey}&extensions=base`),
+      fetch(`/api/amap/weather`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ city, key: apiKey, extensions: "all" }) }),
+      fetch(`/api/amap/weather`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ city, key: apiKey, extensions: "base" }) }),
     ]);
 
     const forecastData = await forecastRes.json();

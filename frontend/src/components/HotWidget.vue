@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import type { WidgetConfig } from "@/types";
 import { VueDraggable } from "vue-draggable-plus";
 import { useResumeRefresh } from "@/composables/useResumeRefresh";
+import { safeHref } from "@/utils/security";
 
 defineProps<{ widget: WidgetConfig; isEditMode?: boolean }>();
 
@@ -229,8 +230,9 @@ const handleScrollIsolation = (e: WheelEvent) => {
           <a
             v-for="(item, index) in list"
             :key="index"
-            :href="item.url"
+            :href="safeHref(item.url) || undefined"
             target="_blank"
+            rel="noopener noreferrer"
             class="block px-3 py-1 hover:bg-white/10 transition-colors group/item flex items-start gap-2"
           >
             <span

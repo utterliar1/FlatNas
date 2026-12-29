@@ -49,8 +49,19 @@ func WriteJSONUnlocked(filename string, v interface{}) error {
 // rename 保证读者永远看不到半截文件；fsync 保证断电/容器被 kill 后
 // 已返回成功的写入不会变成空文件或 0 字节（NAS 上掉电并不罕见）。
 func writeFileAtomicUnlocked(filename string, data []byte) error {
+	// 默认 0600：经 WriteJSON/AtomicWriteFile 落盘的都是数据文件
+	//（用户配置含密码哈希与第三方密钥、system.json 含访问码等），
+	// 不应全局可读。rename 后权限即临时文件权限。
+	return writeFileAtomicUnlockedMode(filename, data, 0600)
+}
+
+func writeFileAtomicUnlockedMode(filename string, data []byte, perm os.FileMode) error {
 	tempFile := filename + ".tmp"
-	f, err := os.OpenFile(tempFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
+	f, err := os.OpenFile(tempFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err == nil {
+		// 临时文件可能残留自旧版本（0644），显式收紧到目标权限
+		_ = f.Chmod(perm)
+	}
 	if err != nil {
 		return err
 	}
@@ -77,6 +88,15 @@ func AtomicWriteFile(filename string, data []byte) error {
 	defer lock.Unlock()
 
 	return writeFileAtomicUnlocked(filename, data)
+}
+
+// AtomicWriteFileWithMode 同 AtomicWriteFile，但指定最终文件权限。
+func AtomicWriteFileWithMode(filename string, data []byte, perm os.FileMode) error {
+	lock := GetLock(filename)
+	lock.Lock()
+	defer lock.Unlock()
+
+	return writeFileAtomicUnlockedMode(filename, data, perm)
 }
 
 func ReadJSON(filename string, v interface{}) error {

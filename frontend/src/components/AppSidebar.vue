@@ -11,6 +11,7 @@ import { parseBookmarks } from "../utils/bookmark";
 import { genId } from "../utils/id";
 import { VueDraggable } from "vue-draggable-plus";
 import OverlayMotion from "@/components/base/OverlayMotion.vue";
+import { safeHref, openSafeUrl } from "../utils/security";
 
 const props = defineProps<{
   onOpenSettings: () => void;
@@ -140,7 +141,7 @@ const handleCategoryClick = (category: BookmarkCategory | BookmarkItem) => {
   if (!("children" in category) && (category as { type?: string }).type !== "category") {
     const item = category as BookmarkItem;
     if (item.url) {
-      window.open(item.url, "_blank");
+      openSafeUrl(item.url);
     }
     return;
   }
@@ -430,7 +431,7 @@ const handleDeleteCategory = (categoryId: string) => {
 
 const getLinkUrl = (item: BookmarkItem | BookmarkCategory): string => {
   if ("url" in item) {
-    return item.url;
+    return safeHref(item.url) || "#";
   }
   return "#";
 };
@@ -1183,6 +1184,7 @@ const toggle = () => {
               <a
                 :href="getLinkUrl(item)"
                 target="_blank"
+                rel="noopener noreferrer"
                 class="flex items-center gap-2 flex-1 min-w-0 w-full"
                 :class="{ 'justify-center': isCollapsed }"
               >
@@ -1362,8 +1364,9 @@ const toggle = () => {
                 <!-- Link Item -->
                 <template v-else>
                   <a
-                    :href="item.url"
+                    :href="safeHref(item.url) || undefined"
                     target="_blank"
+                    rel="noopener noreferrer"
                     class="flex-1 flex items-center gap-2 min-w-0"
                     @click.stop
                   >
