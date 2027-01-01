@@ -106,6 +106,7 @@ func BindRssHandlers(server *socketio.Server) {
 			s.Emit("rss:error", map[string]interface{}{"error": "url is required"})
 			return
 		}
+		joinSocketResourceRoom(s, "rss", urlStr)
 
 		var cachedItems []UnifiedRssItem
 		hasCache, isFresh, _, err := sharedWidgetCache.Get(widgetCacheKindRSS, rssCacheKey(urlStr), &cachedItems)
@@ -198,7 +199,7 @@ func refreshRssAsync(server *socketio.Server, urlStr string) {
 		return
 	}
 	_ = sharedWidgetCache.Set(widgetCacheKindRSS, rssCacheKey(urlStr), items, rssCacheTTL, "ok")
-	server.BroadcastToNamespace("/", "rss:data", map[string]interface{}{
+	server.BroadcastToRoom("/", socketResourceRoom("rss", urlStr), "rss:data", map[string]interface{}{
 		"url": urlStr,
 		"data": map[string]interface{}{
 			"items": items,

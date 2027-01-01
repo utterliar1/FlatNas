@@ -24,6 +24,7 @@ import {
   resolveMobileCardColumns,
   getAutoMobileCardGap,
   getAutoMobileCardSize,
+  clampMobileMetric,
   type GridLayoutItem,
 } from "../utils/gridLayout";
 import { genId } from "../utils/id";
@@ -2193,16 +2194,21 @@ const getLayoutConfig = (group: NavGroup) => {
   if (!isMobile.value) return desktop;
   const mode = isHorizontal ? "horizontal" : "vertical";
   const columns = resolveMobileCardColumns(mode, width.value, group.mobileColumns);
-  const height = group.mobileCardSize ?? getAutoMobileCardSize(mode, columns);
+  // 附属字段钳制到设置 UI 范围（gap 4~24 / cardSize 56~160 / iconSize 20~80），
+  // 异常导入值不撑爆/塌陷布局；缺失或非有限值回退自动值。
+  const height = clampMobileMetric(group.mobileCardSize, 56, 160, getAutoMobileCardSize(mode, columns));
   // 图标大小：移动端独立字段优先；否则沿用桌面逻辑值并按容器动态夹紧
   // （不再有 36px 硬上限，垂直预留标题行、水平预留内边距）。
   const iconCap = Math.max(20, height - (isHorizontal ? 16 : 36));
-  const iconSize = Math.min(group.mobileIconSize ?? desktop.iconSize, iconCap);
+  const iconSize = Math.min(
+    clampMobileMetric(group.mobileIconSize, 20, 80, desktop.iconSize),
+    iconCap,
+  );
   return {
     ...desktop,
     height,
     iconSize,
-    gap: group.mobileGridGap ?? getAutoMobileCardGap(mode, columns),
+    gap: clampMobileMetric(group.mobileGridGap, 4, 24, getAutoMobileCardGap(mode, columns)),
     columns,
   };
 };

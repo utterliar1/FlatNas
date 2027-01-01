@@ -280,6 +280,10 @@ func main() {
 		if room == "" {
 			return
 		}
+		// res: 资源房间只能由服务端在 fetch 时加入，客户端不得冒充加入收听（N5）。
+		if strings.HasPrefix(room, "res:") {
+			return
+		}
 		if strings.HasPrefix(room, "user:") {
 			username, _ := s.Context().(string)
 			if username == "" || handlers.SocketUserRoom(username) != room {

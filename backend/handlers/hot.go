@@ -41,6 +41,7 @@ func BindHotHandlers(server *socketio.Server) {
 		force, _ := payload["force"].(bool)
 		switch t {
 		case "weibo", "news", "zhihu", "bilibili":
+			joinSocketResourceRoom(s, "hot", t)
 			cacheKey := buildHotCacheKey(t)
 			var cached []HotItem
 			hasCache, isFresh, _, err := sharedWidgetCache.Get(widgetCacheKindHot, cacheKey, &cached)
@@ -51,6 +52,11 @@ func BindHotHandlers(server *socketio.Server) {
 				})
 			}
 			if hasCache && isFresh && !force {
+				return
+			}
+			// N6：socket force 与 HTTP 共用同一 60s 冷却键，冷却期内
+			// 只回缓存、不触发出站刷新。
+			if force && hasCache && isFresh && !allowForceRefresh("hot:"+t, 60*time.Second) {
 				return
 			}
 			if hasCache {
@@ -118,7 +124,7 @@ func refreshHotAsync(server *socketio.Server, t string) {
 	if err != nil || len(items) == 0 {
 		return
 	}
-	server.BroadcastToNamespace("/", "hot:data", map[string]interface{}{
+	server.BroadcastToRoom("/", socketResourceRoom("hot", t), "hot:data", map[string]interface{}{
 		"type": t,
 		"data": items,
 	})

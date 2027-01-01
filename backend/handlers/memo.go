@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"time"
 
@@ -18,6 +20,29 @@ func SocketUserRoom(username string) string {
 		return ""
 	}
 	return socketUserRoomPrefix + username
+}
+
+// socketResourceRoom N5：RSS/天气/热榜的异步刷新结果只发给「自己请求过
+// 该资源」的连接。房间名是资源键的哈希（订阅 URL/城市不进房间名），
+// 连接在发起 fetch 时由服务端加入；客户端 join 事件被 main.go 拒绝
+// res: 前缀，无法冒充加入他人资源房间收听。访客请求公开 feed 时
+// 同样加入对应房间，正常使用不受影响。
+func socketResourceRoom(kind, key string) string {
+	sum := sha256.Sum256([]byte(kind + "\x00" + key))
+	return "res:" + kind + ":" + hex.EncodeToString(sum[:])
+}
+
+func joinSocketResourceRoom(s socketio.Conn, kind, key string) {
+	if s == nil {
+		return
+	}
+	room := socketResourceRoom(kind, key)
+	for _, existing := range s.Rooms() {
+		if existing == room {
+			return
+		}
+	}
+	s.Join(room)
 }
 
 func socketConnUsername(s socketio.Conn) string {

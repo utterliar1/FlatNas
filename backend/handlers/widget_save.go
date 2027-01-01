@@ -27,7 +27,7 @@ func SaveSingleWidget(c *gin.Context) {
 	}
 
 	var payload map[string]interface{}
-	if err := c.ShouldBindJSON(&payload); err != nil {
+	if err := bindJSONLimited(c, &payload, maxWidgetBodyBytes); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid JSON"})
 		return
 	}

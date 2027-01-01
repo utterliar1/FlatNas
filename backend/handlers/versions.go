@@ -16,16 +16,74 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// 配置版本按「用户隔离」存储：文件名 = <sanitizeFileName(username)>_<id>.json。
-// 这样既能被 cleanUserData 按前缀连带清理，也从根本上杜绝跨用户 IDOR
-// （他人无法列出/还原/删除不属于自己的版本）。旧版遗留的纯数字文件名
-// （<id>.json）仅对管理员兼容可见。
+// 配置版本按「用户隔离」存储：文件名 = <encodedUserComponent(username)>_<id>.json
+// （N1 无歧义编码，旧 <sanitizeFileName(username)>_<id>.json 在本人首次
+// 访问版本接口时迁移）。这样既能被 cleanUserData 按前缀连带清理，也从
+// 根本上杜绝跨用户 IDOR（他人无法列出/还原/删除不属于自己的版本）。
+// 更旧的纯数字文件名（<id>.json）仅对管理员兼容可见。
 
 var versionIDPattern = regexp.MustCompile(`^[0-9]{1,20}$`)
 
 // versionFilePrefix 返回某用户的版本文件前缀（含结尾下划线）。
 func versionFilePrefix(username string) string {
+	return encodedUserComponent(username) + "_"
+}
+
+func legacyVersionFilePrefix(username string) string {
 	return sanitizeFileName(username) + "_"
+}
+
+// migrateLegacyVersionFiles 把该用户旧命名的版本文件迁移为新命名。
+// 存在清洗碰撞的存量账号时跳过（归属不可分辨，见 legacyMigrationSafe）。
+// 旧文件不存在/目录不存在时静默返回。
+func migrateLegacyVersionFiles(username string) {
+	if !legacyMigrationSafe(username) {
+		return
+	}
+	legacyPrefix := legacyVersionFilePrefix(username)
+	newPrefix := versionFilePrefix(username)
+	if legacyPrefix == newPrefix {
+		return
+	}
+	entries, err := os.ReadDir(config.ConfigVersionsDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasPrefix(name, legacyPrefix) {
+			continue
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(name, legacyPrefix), ".json")
+		if !versionIDPattern.MatchString(id) {
+			continue
+		}
+		migrateLegacyFile(
+			filepath.Join(config.ConfigVersionsDir, name),
+			filepath.Join(config.ConfigVersionsDir, newPrefix+id+".json"),
+		)
+	}
+}
+
+// resolveExistingVersionFile 在新命名之外兼容管理员的纯数字旧文件。
+func resolveExistingVersionFile(username, id string) (string, bool) {
+	filename, ok := resolveVersionFile(username, id)
+	if !ok {
+		return "", false
+	}
+	if _, err := os.Stat(filename); err == nil {
+		return filename, true
+	}
+	if username == "admin" {
+		legacy := filepath.Join(config.ConfigVersionsDir, id+".json")
+		if _, err := os.Stat(legacy); err == nil {
+			return legacy, true
+		}
+	}
+	return filename, true
 }
 
 // resolveVersionFile 将 (username, id) 解析为版本文件路径；id 非法或路径逃逸时返回 false。
@@ -62,6 +120,7 @@ func GetConfigVersions(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
 		return
 	}
+	migrateLegacyVersionFiles(username)
 	prefix := versionFilePrefix(username)
 
 	files, err := os.ReadDir(config.ConfigVersionsDir)
@@ -125,7 +184,7 @@ func SaveConfigVersion(c *gin.Context) {
 	var payload struct {
 		Label string `json:"label"`
 	}
-	if err := c.ShouldBindJSON(&payload); err != nil {
+	if err := bindJSONLimited(c, &payload, maxSmallBodyBytes); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid JSON"})
 		return
 	}
@@ -172,14 +231,15 @@ func RestoreConfigVersion(c *gin.Context) {
 	var payload struct {
 		ID string `json:"id"`
 	}
-	if err := c.ShouldBindJSON(&payload); err != nil {
+	if err := bindJSONLimited(c, &payload, maxSmallBodyBytes); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid JSON"})
 		return
 	}
 
 	// 严格校验版本 ID（纯数字）并仅允许还原「属于当前用户」的版本文件，
 	// 杜绝路径穿越与跨用户 IDOR。
-	filename, ok := resolveVersionFile(username, payload.ID)
+	migrateLegacyVersionFiles(username)
+	filename, ok := resolveExistingVersionFile(username, payload.ID)
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid version ID"})
 		return
@@ -206,21 +266,27 @@ func RestoreConfigVersion(c *gin.Context) {
 	}
 
 	var currentData map[string]interface{}
-	utils.ReadJSON(userFile, &currentData)
+	if err := utils.ReadJSON(userFile, &currentData); err != nil {
+		// 当前文件损坏/缺失时拒绝还原，避免写出无 password/authVersion 的文件。
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Current user data is corrupted or missing; refusing to restore"})
+		return
+	}
 
 	newData := vf.Data
 
-	// Preserve critical fields
-	if currentData != nil {
-		if pwd, ok := currentData["password"]; ok {
-			newData["password"] = pwd
-		}
-		if usr, ok := currentData["username"]; ok {
-			newData["username"] = usr
-		}
+	// Preserve critical fields：password/authVersion 恒保留当前值，
+	// 还原旧版本不得回滚 authVersion 复活旧 JWT；username 恒为本人。
+	if pwd, ok := currentData["password"]; ok {
+		newData["password"] = pwd
 	} else {
-		newData["username"] = username
+		delete(newData, "password")
 	}
+	if av, ok := currentData["authVersion"]; ok {
+		newData["authVersion"] = av
+	} else {
+		delete(newData, "authVersion")
+	}
+	newData["username"] = username
 	currentVersion := normalizeVersion(nil)
 	if currentData != nil {
 		currentVersion = normalizeVersion(currentData["version"])
@@ -247,7 +313,8 @@ func DeleteConfigVersion(c *gin.Context) {
 		return
 	}
 
-	filename, ok := resolveVersionFile(username, id)
+	migrateLegacyVersionFiles(username)
+	filename, ok := resolveExistingVersionFile(username, id)
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid ID"})
 		return

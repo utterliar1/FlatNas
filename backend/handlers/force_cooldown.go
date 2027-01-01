@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"net"
+	"strings"
 	"sync"
 	"time"
 )
@@ -87,6 +89,16 @@ func (l *socketFetchLimiter) allow(key string, now time.Time) bool {
 	return true
 }
 
+// socketRateLimitKey N6：限流键只取 IP、去掉源端口，否则每次重连
+// 换端口即重置令牌桶。解析失败时退回原串（仍有界）。
+func socketRateLimitKey(remoteAddr string) string {
+	remoteAddr = strings.TrimSpace(remoteAddr)
+	if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		return host
+	}
+	return strings.Trim(remoteAddr, "[]")
+}
+
 func allowSocketFetch(remoteAddr string) bool {
-	return sharedSocketFetchLimiter.allow(remoteAddr, time.Now())
+	return sharedSocketFetchLimiter.allow(socketRateLimitKey(remoteAddr), time.Now())
 }

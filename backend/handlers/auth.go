@@ -6,6 +6,7 @@ import (
 	"flatnasgo-backend/config"
 	"flatnasgo-backend/models"
 	"flatnasgo-backend/utils"
+	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
@@ -71,8 +72,67 @@ func usernameTakenLocked(username string) bool {
 		if strings.EqualFold(name, username) {
 			return true
 		}
+		// N1：清洗后碰撞同样视为占用。存量若已有 wlup_，再注册 wlup
+		// 会与旧命名 memo/版本文件互相串扰，必须拒绝（反向同理）。
+		if strings.EqualFold(sanitizeFileName(name), sanitizeFileName(username)) {
+			return true
+		}
 	}
 	return false
+}
+
+// usernameCollisionProne 判断用户名经旧清洗后是否会变形（首尾下划线等）。
+// 这类名字（admin_、_admin、wlup_）一律拒绝新建，从源头消除 N1 碰撞；
+// 存量账号登录不受影响（只拦注册/管理员建号）。
+func usernameCollisionProne(username string) bool {
+	return sanitizeFileName(username) != username
+}
+
+// encodedUserComponent 把用户名编码为无歧义的文件名片段：u<长度>-<原名>。
+// 用户名仅含 [A-Za-z0-9_-]，长度前缀保证 admin 与 admin_、a_b 与 a 等
+// 任意两个不同用户名永不映射到同一片段，也消除 memo 的 a+b_c / a_b+c 歧义。
+func encodedUserComponent(username string) string {
+	return fmt.Sprintf("u%d-%s", len(username), username)
+}
+
+// legacyMigrationSafe 判断旧命名文件能否安全归属到该用户：若存在另一个
+// 清洗后同名的存量账号（如 admin 与 admin_ 并存），旧文件归属不可分辨，
+// 跳过迁移（新命名文件照常读写，旧文件留存待人工处理），绝不串户。
+func legacyMigrationSafe(username string) bool {
+	entries, err := os.ReadDir(config.UsersDir)
+	if err != nil {
+		return true
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := strings.TrimSuffix(e.Name(), ".json")
+		if name == username {
+			continue
+		}
+		if strings.EqualFold(sanitizeFileName(name), sanitizeFileName(username)) {
+			return false
+		}
+	}
+	return true
+}
+
+// migrateLegacyFile 把旧命名文件迁移到新命名：新文件已存在或旧文件不存在
+// 时什么都不做（不报错、不覆盖）。
+func migrateLegacyFile(legacyPath, newPath string) {
+	if legacyPath == "" || newPath == "" || legacyPath == newPath {
+		return
+	}
+	if _, err := os.Stat(newPath); err == nil {
+		return
+	}
+	if _, err := os.Stat(legacyPath); err != nil {
+		return
+	}
+	if err := os.Rename(legacyPath, newPath); err != nil {
+		log.Printf("legacy file migration failed %s -> %s: %v", legacyPath, newPath, err)
+	}
 }
 
 // writeJSONExclusive 以 O_EXCL 独占创建 JSON 文件：文件已存在时返回
@@ -153,7 +213,7 @@ func persistAuthVersion(userFile string, version int64) error {
 
 func Login(c *gin.Context) {
 	var req models.LoginRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindJSONLimited(c, &req, maxSmallBodyBytes); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request"})
 		return
 	}
@@ -187,7 +247,9 @@ func Login(c *gin.Context) {
 		// H2：只有「文件确实不存在」（首次初始化）时才允许为 admin 建默认账号。
 		// 文件存在但解析失败（损坏/截断/权限）时绝不覆盖重置——旧逻辑会把
 		// data.json 全部配置抹掉并把密码重置为默认 admin，且未授权可触发。
-		if req.Username == "admin" && os.IsNotExist(err) {
+		// N2：仅 single 首启允许建默认 admin。multi 下 admin.json 缺失
+		// （误删/迁移遗漏/卷异常）绝不建 admin/admin，未授权登录直接拒绝。
+		if req.Username == "admin" && sysConfig.AuthMode == "single" && os.IsNotExist(err) {
 			hashed, herr := bcrypt.GenerateFromPassword([]byte("admin"), 10)
 			if herr != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to hash password"})
@@ -207,6 +269,9 @@ func Login(c *gin.Context) {
 				usedDefaultPassword = true
 			}
 		} else if os.IsNotExist(err) {
+			if req.Username == "admin" {
+				log.Printf("ERROR: admin user file missing in %s mode; refusing to create default account", sysConfig.AuthMode)
+			}
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "User not found or password incorrect"})
 			return
 		} else {
@@ -218,8 +283,14 @@ func Login(c *gin.Context) {
 	} else {
 		storedPwd := user.Password
 		if storedPwd == "" {
-			// 历史模板无 password 字段时等价于默认口令。存量实例若已改密不会走到这里；
-			// 不做强制拒登（避免锁死存量用户），但成功登录时打告警日志督促改密。
+			// 无 password 字段仅在 single 首启模板（data.json）下等价于默认口令，
+			// 登录成功后明文迁移会写入 bcrypt 哈希。multi 下无 password 是
+			// 数据损坏/被篡改迹象（N4），绝不回落默认 admin，直接拒绝。
+			if !(sysConfig.AuthMode == "single" && req.Username == "admin") {
+				log.Printf("ERROR: user %q has no password field in %s mode; refusing default-password fallback", req.Username, sysConfig.AuthMode)
+				c.JSON(http.StatusUnauthorized, gin.H{"error": "User not found or password incorrect"})
+				return
+			}
 			storedPwd = "admin"
 			usedDefaultPassword = true
 		}
@@ -346,7 +417,7 @@ func Register(c *gin.Context) {
 	}
 
 	var req AddUserRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindJSONLimited(c, &req, maxSmallBodyBytes); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request"})
 		return
 	}
@@ -368,6 +439,11 @@ func Register(c *gin.Context) {
 
 	if !validUsername(req.Username) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid username (only letters, digits, _ and - are allowed)"})
+		return
+	}
+
+	if usernameCollisionProne(req.Username) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid username (leading/trailing underscores are not allowed)"})
 		return
 	}
 
@@ -433,7 +509,7 @@ func AddUser(c *gin.Context) {
 		return
 	}
 	var req AddUserRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindJSONLimited(c, &req, maxSmallBodyBytes); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request"})
 		return
 	}
@@ -455,6 +531,11 @@ func AddUser(c *gin.Context) {
 
 	if !validUsername(req.Username) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid username (only letters, digits, _ and - are allowed)"})
+		return
+	}
+
+	if usernameCollisionProne(req.Username) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid username (leading/trailing underscores are not allowed)"})
 		return
 	}
 
@@ -507,7 +588,11 @@ func DeleteUser(c *gin.Context) {
 }
 
 func cleanUserData(username string) {
-	memoPattern := filepath.Join(config.DataDir, "memo_"+sanitizeFileName(username)+"_*.json")
+	// N1：只删该用户无歧义编码命名的 memo/版本文件。旧命名文件
+	// （memo_<清洗名>_*.json、<清洗名>_<id>.json）可能与他人碰撞
+	// （删 admin_ 会连带删 admin），绝不按旧前缀批量删除；旧文件在
+	// 本人首次访问时已迁移为新命名，未迁移的残留宁可留存待人工清理。
+	memoPattern := filepath.Join(config.DataDir, "memo_"+encodedUserComponent(username)+"_*.json")
 	if matches, err := filepath.Glob(memoPattern); err == nil {
 		for _, m := range matches {
 			_ = os.Remove(m)
@@ -517,11 +602,12 @@ func cleanUserData(username string) {
 	transferUserDir := filepath.Join(config.DocDir, "transfer", "users", username)
 	_ = os.RemoveAll(transferUserDir)
 
+	versionPrefix := encodedUserComponent(username) + "_"
 	_ = filepath.WalkDir(config.ConfigVersionsDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
 		}
-		if strings.HasPrefix(d.Name(), sanitizeFileName(username)+"_") {
+		if strings.HasPrefix(d.Name(), versionPrefix) {
 			_ = os.Remove(path)
 		}
 		return nil
@@ -549,7 +635,7 @@ func UploadLicense(c *gin.Context) {
 		return
 	}
 	var req LicenseRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindJSONLimited(c, &req, maxSmallBodyBytes); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request"})
 		return
 	}

@@ -3,6 +3,7 @@ import { defineStore } from "pinia";
 import { useAuthStore } from "./auth";
 import { useConfigStore } from "./config";
 import { toApiUrl } from "@/utils/runtimeUrls";
+import { headersForUrl } from "@/utils/security";
 import { useStorage } from "@vueuse/core";
 
 export const useNetworkStore = defineStore("network", () => {
@@ -262,9 +263,10 @@ export const useNetworkStore = defineStore("network", () => {
     const pcEndpoint = configStore.appConfig.wallpaperApiPcList || "/api/backgrounds";
     const mobileEndpoint = configStore.appConfig.wallpaperApiMobileList || "/api/mobile_backgrounds";
     try {
+      // F-H1：endpoint 可被配置改写，跨源时不带 Authorization
       const [pcRes, mobileRes] = await Promise.all([
-        fetch(pcEndpoint, { headers }),
-        fetch(mobileEndpoint, { headers }),
+        fetch(pcEndpoint, { headers: headersForUrl(pcEndpoint, headers) }),
+        fetch(mobileEndpoint, { headers: headersForUrl(mobileEndpoint, headers) }),
       ]);
       if (pcRes.ok) {
         wallpaperListPc.value = buildOrderedWallpaperList(await pcRes.json(), configStore.appConfig.pcWallpaperOrder);

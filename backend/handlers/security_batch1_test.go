@@ -102,13 +102,15 @@ func TestLoginCorruptedAdminFileNotOverwritten(t *testing.T) {
 }
 
 func TestLoginMissingAdminFirstInit(t *testing.T) {
+	// N2（批次 A）：multi 下 admin.json 缺失不再建默认号；
+	// single 首启建号见 security_batchA_test.go。
 	dataDir := setupAuthTestDirs(t, `{"authMode":"multi"}`)
 	rec := postJSON(t, Login, "/api/login", `{"username":"admin","password":"admin"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected first-init default admin login 200, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected multi missing admin login 401, got %d: %s", rec.Code, rec.Body.String())
 	}
-	if _, err := os.Stat(filepath.Join(dataDir, "users", "admin.json")); err != nil {
-		t.Fatalf("default admin file should be created on first init: %v", err)
+	if _, err := os.Stat(filepath.Join(dataDir, "users", "admin.json")); !os.IsNotExist(err) {
+		t.Fatalf("default admin file must not be created in multi mode, stat err=%v", err)
 	}
 	// 非 admin 用户不存在时不建号
 	rec = postJSON(t, Login, "/api/login", `{"username":"ghost","password":"whatever"}`)

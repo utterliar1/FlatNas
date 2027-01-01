@@ -55,7 +55,9 @@ export const processSecurityUrl = (targetUrl: string): string => {
 
 // ─── safeHref ────────────────────────────────────────────────────────────────
 // 仅允许 http/https 绝对链接与相对路径（/path、./、../、#frag、?query、
-// 协议相对 //host、无 scheme 的裸域名按相对路径原样保留，与既有行为一致）。
+// 无 scheme 的裸域名按相对路径原样保留，与既有行为一致）。
+// 协议相对 //host、/\host、\\host 一律拦截（开放重定向伪装，批次 A 顺手项）：
+// 看似相对路径实则跳外站，正常书签应写全 https://。
 // javascript:/data:/vbscript:/file: 等一律返回 ""，调用方据此不渲染/不跳转。
 export const safeHref = (input: unknown): string => {
   if (typeof input !== "string") return "";
@@ -63,6 +65,7 @@ export const safeHref = (input: unknown): string => {
   // 先剥掉全部 C0 控制字符与 DEL 再判定，避免绕过。
   const cleaned = input.replace(/[\u0000-\u001f\u007f]/g, "").trim();
   if (!cleaned) return "";
+  if (/^(\/\/|\/\\|\\\\)/.test(cleaned)) return "";
   const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(cleaned);
   if (!schemeMatch) return cleaned; // 相对路径 / 裸域名
   const scheme = schemeMatch[1].toLowerCase();
@@ -77,6 +80,94 @@ export const openSafeUrl = (input: unknown): boolean => {
   return true;
 };
 
+// ─── 同源校验（F-H1）────────────────────────────────────────────────────────
+// 配置里可写的 endpoint（壁纸 API 等）若被导入配置改成外站，带主 JWT 的
+// fetch 会把 token 外发。规则：相对/同源才附 Authorization；跨源请求照常
+// 发出（公开 API 壁纸源仍可用）但不带 token。
+export const isSameOriginUrl = (input: unknown, origin?: string): boolean => {
+  if (typeof input !== "string") return false;
+  const cleaned = input.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  if (!cleaned) return false;
+  const base = origin || (typeof window !== "undefined" ? window.location.origin : "http://localhost");
+  // 协议相对 //host 按跨源处理（除非与当前 origin 完全一致）
+  try {
+    const u = new URL(cleaned, base);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    return u.origin === new URL(base).origin;
+  } catch {
+    return false;
+  }
+};
+
+/** 跨源时剥掉 Authorization 头（返回新对象，不改入参）。 */
+export const headersForUrl = (
+  url: unknown,
+  headers: Record<string, string>,
+  origin?: string,
+): Record<string, string> => {
+  if (isSameOriginUrl(url, origin)) return { ...headers };
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() !== "authorization") out[k] = v;
+  }
+  return out;
+};
+
+/** 组件 JS 是否可运行：与全局 customJs 同一 disclaimer 门控（F-H3 止血）。 */
+export const shouldRunWidgetJs = (disclaimerAgreed: unknown, src: unknown): boolean =>
+  disclaimerAgreed === true && typeof src === "string" && src.trim().length > 0;
+
+// ─── URL 内嵌凭据剥离（F-M2/N3 前端侧）─────────────────────────────────────
+const SENSITIVE_QUERY_KEYS = new Set([
+  "key", "api_key", "apikey", "auth", "authorization", "sig",
+  "signature", "access_token", "password", "passwd",
+]);
+
+const isSensitiveQueryKey = (key: string): boolean => {
+  const lower = key.toLowerCase();
+  return (
+    SENSITIVE_QUERY_KEYS.has(lower) ||
+    lower.includes("token") ||
+    lower.includes("secret")
+  );
+};
+
+/**
+ * 去掉 URL 的 userinfo 与敏感 query 参数，保留其余部分原样
+ * （含 searchEngines 的 {q} 占位符，不做 URL 重编码）。
+ * 非 URL 字符串原样返回。
+ */
+export const stripUrlCredentials = (raw: unknown): string => {
+  if (typeof raw !== "string") return "";
+  let s = raw.trim();
+  if (!s) return s;
+  // userinfo: scheme://user:pass@host
+  const schemeIdx = s.indexOf("://");
+  if (schemeIdx >= 0) {
+    const rest = s.slice(schemeIdx + 3);
+    const at = rest.lastIndexOf("@");
+    const slash = rest.search(/[/?#]/);
+    if (at >= 0 && (slash < 0 || at < slash)) {
+      s = s.slice(0, schemeIdx + 3) + rest.slice(at + 1);
+    }
+  }
+  const qIdx = s.indexOf("?");
+  if (qIdx < 0) return s;
+  const hashIdx = s.indexOf("#", qIdx);
+  const query = hashIdx >= 0 ? s.slice(qIdx + 1, hashIdx) : s.slice(qIdx + 1);
+  const hash = hashIdx >= 0 ? s.slice(hashIdx) : "";
+  if (!query) return s;
+  const kept = query.split("&").filter((pair) => {
+    if (!pair) return false;
+    const eq = pair.indexOf("=");
+    const key = eq >= 0 ? pair.slice(0, eq) : pair;
+    let decoded = key;
+    try { decoded = decodeURIComponent(key); } catch { /* keep raw */ }
+    return !isSensitiveQueryKey(decoded);
+  });
+  return s.slice(0, qIdx) + (kept.length ? "?" + kept.join("&") : "") + hash;
+};
+
 // ─── DOMPurify 净化 ──────────────────────────────────────────────────────────
 // target="_blank" 的链接统一补 rel="noopener noreferrer"（作用于全部净化调用）。
 let relHookInstalled = false;
@@ -86,6 +177,12 @@ const installRelHook = () => {
   DOMPurify.addHook("afterSanitizeAttributes", (node) => {
     if (node.tagName === "A" && node.getAttribute("target") === "_blank") {
       node.setAttribute("rel", "noopener noreferrer");
+    }
+    // F-H4：密码输入框是钓鱼表单核心面，净化后一律降级为普通文本框
+    // （form/action 已 FORBID，无提交目标；再去掉 password 类型防仿冒登录框）。
+    if (node.tagName === "INPUT" && (node.getAttribute("type") || "").toLowerCase() === "password") {
+      node.setAttribute("type", "text");
+      node.removeAttribute("value");
     }
   });
 };
@@ -101,13 +198,26 @@ export const sanitizeHtml = (html: unknown): string => {
   return DOMPurify.sanitize(html, {
     ADD_TAGS: ["button", "input", "select", "textarea", "option"],
     ADD_ATTR: ["type", "placeholder", "value", "name", "checked", "disabled", "selected", "target", "rel"],
+    // F-H4：禁止 form/style 及表单提交面。导入剥离后仍保留
+    // <form action>+password 的钓鱼表单是旧问题；正常自定义组件的
+    // button/input 交互不受影响（样式走组件 CSS，不走内联 style）。
+    FORBID_TAGS: ["form", "style", "iframe", "object", "embed", "base", "meta", "link"],
+    FORBID_ATTR: ["style", "action", "formaction", "xlink:href"],
   });
 };
 
-/** 内联 SVG 图标净化（同上游 IconShape 的 svg profile）。 */
+/**
+ * 内联 SVG 图标净化（svg profile + F-M1 收紧）：禁止 style（@import/
+ * 属性选择器外泄）、a（外链跳转）、image（外部资源加载）。
+ * 正常图标的 path/circle/rect/gradient 等图形元素不受影响。
+ */
 export const sanitizeSvg = (svg: unknown): string => {
   if (typeof svg !== "string" || !svg) return "";
-  return DOMPurify.sanitize(svg, { USE_PROFILES: { svg: true, svgFilters: true } });
+  return DOMPurify.sanitize(svg, {
+    USE_PROFILES: { svg: true, svgFilters: true },
+    FORBID_TAGS: ["style", "a", "image", "foreignObject", "script"],
+    FORBID_ATTR: ["style"],
+  });
 };
 
 const MEMO_ALLOWED_TAGS = [
@@ -135,8 +245,11 @@ export const sanitizeMemoHtml = (html: unknown): string => {
 };
 
 // ─── 配置导出脱敏 ────────────────────────────────────────────────────────────
-// 导出备份默认删除的密钥字段（任意层级）：天气私钥/高德 key/和风 token、
-// 音乐等组件的账号密码与 token、组件级 apiKey 等。
+// 导出备份默认删除的密钥字段（任意层级，键名大小写/分隔符变体一并识别）：
+// 天气私钥/高德 key/和风 token、音乐等组件的账号密码与 token、组件级
+// apiKey、authVersion 等。F-M2 补漏：URL 型字段值内嵌凭据剥离、
+// userProfile 整删、键名变体（musicToken/api_secret 等含 token/secret/
+// password/apikey/privatekey 的键）。
 export const SECRET_CONFIG_KEYS = new Set([
   "password",
   "token",
@@ -152,47 +265,108 @@ export const SECRET_CONFIG_KEYS = new Set([
   "qweatherPrivateKey",
 ]);
 
+const normalizeSecretKey = (key: string): string =>
+  key.toLowerCase().replace(/[_\-\s]/g, "");
+
+const SECRET_KEY_NORMALIZED = new Set([
+  "password", "passwd", "token", "authtoken", "refreshtoken", "accesstoken",
+  "sessiontoken", "accesscode", "secret", "clientsecret", "apisecret",
+  "privatekey", "apikey", "amapkey", "hefengjwt", "qweatherprivatekey",
+  "authversion", "credential", "credentials", "userprofile",
+]);
+
+const isSecretExportKey = (key: string): boolean => {
+  const n = normalizeSecretKey(key);
+  if (SECRET_KEY_NORMALIZED.has(n)) return true;
+  return (
+    n.includes("token") ||
+    n.includes("secret") ||
+    n.includes("password") ||
+    n.endsWith("apikey") ||
+    n.endsWith("privatekey")
+  );
+};
+
+// 值内嵌凭据的 URL 型字段：导出时剥 userinfo/query token 但保留地址本身。
+// lanUrl/backupLanUrls 同样只剥凭据、保留内网地址——导出首要用途是自己
+// 备份恢复，整删会让恢复后内网书签全坏；代价是分享备份仍暴露内网拓扑，
+// 导出确认框已提示脱敏，分享前应知悉（取舍见 DEPLOY-NOTES-BATCHA）。
+const EXPORT_URL_KEYS = new Set([
+  "url", "backupurls", "backuplanurls", "lanurl", "wanurl", "icon",
+  "apiurl", "weatherapiurl", "urltemplate", "href", "link", "src", "avatar",
+  "background", "mobilebackground", "backgroundimage",
+  "wallpaperapipclist", "wallpaperapipcupload", "wallpaperapipcdeletebase",
+  "wallpaperpcimagebase", "wallpaperapimobilelist", "wallpaperapimobileupload",
+  "wallpaperapimobiledeletebase", "wallpapermobileimagebase",
+]);
+
 const cloneJson = <T>(data: T): T =>
   data === undefined ? data : (JSON.parse(JSON.stringify(data)) as T);
 
 /**
- * 返回脱敏后的深拷贝（不修改入参）：递归删除 SECRET_CONFIG_KEYS 字段；
- * 音乐组件 data 额外删除 username（账号）。qweatherProjectId/qweatherKeyId
- * 只是标识、无私钥不可用，予以保留，恢复备份时只需重填私钥。
+ * 返回脱敏后的深拷贝（不修改入参）：递归删除密钥字段（含变体键名与
+ * userProfile）；URL 型字段剥内嵌凭据（rssFeeds、wallpaperApi*、
+ * weatherApiUrl、searchEngines.urlTemplate、书签 url/backupUrls/icon、
+ * lanUrl 等）；音乐组件 data 额外删除 username。
+ * qweatherProjectId/qweatherKeyId 只是标识、无私钥不可用，予以保留，
+ * 恢复备份时只需重填私钥。customJs/customCss 保留（自己恢复需要；
+ * 其中硬编码的密钥无法可靠识别，导入侧扫描负责拦截他人配置）。
  */
 export const redactConfigSecrets = <T>(data: T): T => {
   const cloned = cloneJson(data);
-  const walk = (node: unknown): void => {
+  const walk = (node: unknown, parentKey: string): void => {
     if (Array.isArray(node)) {
-      node.forEach(walk);
+      node.forEach((item, i) => {
+        if (typeof item === "string" && EXPORT_URL_KEYS.has(parentKey.toLowerCase())) {
+          node[i] = stripUrlCredentials(item);
+        } else {
+          walk(item, parentKey);
+        }
+      });
       return;
     }
     if (!node || typeof node !== "object") return;
     const obj = node as Record<string, unknown>;
     for (const key of Object.keys(obj)) {
-      if (SECRET_CONFIG_KEYS.has(key)) {
+      if (isSecretExportKey(key)) {
         delete obj[key];
+      } else if (typeof obj[key] === "string" && EXPORT_URL_KEYS.has(key.toLowerCase())) {
+        obj[key] = stripUrlCredentials(obj[key] as string);
       } else {
-        walk(obj[key]);
+        walk(obj[key], key);
       }
     }
     if (obj.type === "music" && obj.data && typeof obj.data === "object") {
       delete (obj.data as Record<string, unknown>).username;
     }
   };
-  walk(cloned);
+  walk(cloned, "");
   return cloned;
 };
 
 // ─── 配置导入扫描/剥离 ───────────────────────────────────────────────────────
-// 导入备份可能携带可执行内容（customJs、组件 js/html、iframe javascript:
-// URL、SVG 图标脚本、备忘富文本脚本）。inspect 只报告不修改；
+// 导入备份可能携带可执行内容（customJs/customCss、组件 js/css/html、
+// iframe javascript: URL、SVG 图标脚本、备忘富文本脚本、跨源壁纸
+// endpoint）。inspect 只报告不修改；
 // sanitizeImportedConfig 按 keepExecutable 决定保留（用户已确认）或剥离。
 // 无论哪种，customJsDisclaimerAgreed 一律重置为 false、顶层 password 删除，
 // 使导入的自定义 JS 必须由用户在本机重新同意免责声明后才运行。
 
 const EXECUTABLE_HTML_RE =
-  /<\s*(script|iframe|object|embed|form|base|meta|link)\b|\son\w+\s*=|(?:href|src|action|xlink:href)\s*=\s*["']?\s*(?:javascript|vbscript|data\s*:\s*text)/i;
+  /<\s*(script|iframe|object|embed|form|base|meta|link|style)\b|\son\w+\s*=|\sstyle\s*=|@import\b|(?:href|src|action|xlink:href)\s*=\s*["']?\s*(?:javascript|vbscript|data\s*:\s*text)/i;
+
+// 壁纸 endpoint 8 字段（F-H1）：跨源值导入时必须经用户确认，
+// 剥离时重置为同源默认路径。运行时跨源请求不带 Authorization（headersForUrl）。
+export const WALLPAPER_ENDPOINT_DEFAULTS: Record<string, string> = {
+  wallpaperApiPcList: "/api/backgrounds",
+  wallpaperApiPcUpload: "/api/backgrounds/upload",
+  wallpaperApiPcDeleteBase: "/api/backgrounds",
+  wallpaperPcImageBase: "/backgrounds",
+  wallpaperApiMobileList: "/api/mobile_backgrounds",
+  wallpaperApiMobileUpload: "/api/mobile_backgrounds/upload",
+  wallpaperApiMobileDeleteBase: "/api/mobile_backgrounds",
+  wallpaperMobileImageBase: "/mobile_backgrounds",
+};
 
 const IMPORT_URL_KEYS = new Set([
   "url",
@@ -202,6 +376,8 @@ const IMPORT_URL_KEYS = new Set([
   "href",
   "apiUrl",
   "weatherApiUrl",
+  "urlTemplate",
+  ...Object.keys(WALLPAPER_ENDPOINT_DEFAULTS),
 ]);
 
 export interface ImportSanitizeResult<T> {
@@ -251,7 +427,41 @@ const processImportedConfig = <T>(data: T, strip: boolean): ImportSanitizeResult
         }
         continue;
       }
-      if (IMPORT_URL_KEYS.has(key) && typeof value === "string" && value.trim()) {
+      // F-H4：全局 CSS 同样是可执行面（@import/fixed 劫持/属性外泄），
+      // 导入扫描纳入 customCss/customCssList，确认才保留、否则剥离。
+      if (key === "customCss" && typeof value === "string" && value.trim()) {
+        findings.add("customCss");
+        if (strip) obj[key] = "";
+        continue;
+      }
+      if (key === "customCssList" && Array.isArray(value)) {
+        for (const entry of value) {
+          if (entry && typeof entry === "object") {
+            const style = entry as Record<string, unknown>;
+            if (typeof style.content === "string" && style.content.trim()) {
+              findings.add("customCssList");
+              if (strip) {
+                style.content = "";
+                style.enable = false;
+              }
+            }
+          }
+        }
+        continue;
+      }
+      if (key in WALLPAPER_ENDPOINT_DEFAULTS && typeof value === "string" && value.trim()) {
+        if (!safeHref(value)) {
+          findings.add("unsafeUrl");
+          if (strip) obj[key] = WALLPAPER_ENDPOINT_DEFAULTS[key];
+          continue;
+        }
+        // 跨源 endpoint：确认才保留（保留后运行时也不带 token）
+        if (!isSameOriginUrl(value)) {
+          findings.add("wallpaperEndpoint");
+          if (strip) obj[key] = WALLPAPER_ENDPOINT_DEFAULTS[key];
+          continue;
+        }
+      } else if (IMPORT_URL_KEYS.has(key) && typeof value === "string" && value.trim()) {
         if (!safeHref(value)) {
           findings.add("unsafeUrl");
           if (strip) obj[key] = "";
@@ -276,13 +486,19 @@ const processImportedConfig = <T>(data: T, strip: boolean): ImportSanitizeResult
       walk(value, false);
     }
 
-    // 组件级可执行内容：data.js / data.html / 备忘富文本
+    // 组件级可执行内容：data.js / data.css / data.html / 备忘富文本
     const widgetData = obj.data;
     if (typeof obj.type === "string" && widgetData && typeof widgetData === "object") {
       const d = widgetData as Record<string, unknown>;
       if (typeof d.js === "string" && d.js.trim()) {
         findings.add("widgetJs");
         if (strip) d.js = "";
+      }
+      // F-H4：组件 CSS 虽经 scopeCss 作用域化，@import 等仍可外发/劫持，
+      // 与组件 JS 同等对待：确认才保留。
+      if (typeof d.css === "string" && d.css.trim()) {
+        findings.add("widgetCss");
+        if (strip) d.css = "";
       }
       if (typeof d.html === "string" && EXECUTABLE_HTML_RE.test(d.html)) {
         findings.add("widgetHtml");

@@ -138,6 +138,21 @@ export function resolveMobileCardColumns(
   return 4;
 }
 
+/**
+ * Clamp a mobile-only metric (gap/cardSize/iconSize) to its settings-UI
+ * range. Non-finite/absent values fall back to the auto default so a
+ * malformed imported config cannot collapse or explode the card grid.
+ */
+export function clampMobileMetric(
+  value: number | undefined,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
 /** Compact default gap (px) matching the resolved mobile column count. */
 export function getAutoMobileCardGap(
   layoutMode: "vertical" | "horizontal" | string | undefined,

@@ -3,6 +3,7 @@ package handlers
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"flatnasgo-backend/config"
 	"flatnasgo-backend/models"
 	"flatnasgo-backend/utils"
@@ -40,6 +41,31 @@ var memoFileMu sync.Mutex
 // 旧版本，各自 +1 后互相覆盖，造成「版本乒乓」与数据丢失。用全局互斥锁保证
 // 校验与写入的原子性（保存频率低，串行化代价可忽略）。
 var saveDataMu sync.Mutex
+
+// N4：请求体上限。现有 data.json 约 813KB，正常保存 16MB 足够宽裕；
+// 导入允许更大的历史备份但仍有界 32MB。gzip 解压中间件的 100MB 上限
+// 在此被进一步收紧（MaxBytesReader 作用于解压后的流）。
+const (
+	maxSaveDataBodyBytes = 16 << 20
+	maxImportBodyBytes   = 32 << 20
+	maxMemoBodyBytes     = 8 << 20
+	maxWidgetBodyBytes   = 8 << 20
+	maxSmallBodyBytes    = 64 << 10
+)
+
+// bindJSONLimited 给请求体套 MaxBytesReader 后再绑定 JSON。
+func bindJSONLimited(c *gin.Context, v interface{}, maxBytes int64) error {
+	if c.Request != nil && c.Request.Body != nil {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
+	}
+	return c.ShouldBindJSON(v)
+}
+
+func isBodyTooLarge(err error) bool {
+	var maxErr *http.MaxBytesError
+	return errors.As(err, &maxErr)
+}
+
 var memoSaveIdempotencyCache = map[string]memoSaveIdempotencyEntry{}
 var memoSaveIdempotencyMu sync.Mutex
 
@@ -473,9 +499,8 @@ func GetData(c *gin.Context) {
 			if widgetID == "" {
 				continue
 			}
-			memoFile := memoFilePath(username, widgetID)
 			memoFileMu.Lock()
-			data, err := ensureMemoFile(userFile, memoFile, widgetID, widgetMap["data"], userData)
+			data, err := ensureMemoFile(userFile, username, widgetID, widgetMap["data"], userData)
 			memoFileMu.Unlock()
 			if err != nil {
 				continue
@@ -608,7 +633,7 @@ func GetWidgetsBatch(c *gin.Context) {
 	var req struct {
 		IDs []string `json:"ids"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || len(req.IDs) == 0 {
+	if err := bindJSONLimited(c, &req, 1<<20); err != nil || len(req.IDs) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "ids required"})
 		return
 	}
@@ -652,7 +677,16 @@ func sanitizeMemoID(raw string) string {
 	return s
 }
 
+// memoFilePath N1：memo 文件名改无歧义编码——用户名长度前缀 +
+// widgetID 的 SHA-256 前缀。旧命名 memo_<清洗用户>_<清洗widget>.json
+// 存在 admin/admin_ 碰撞与 a+b_c / a_b+c 歧义；旧文件在首次访问时迁移。
 func memoFilePath(username, widgetID string) string {
+	sum := sha256.Sum256([]byte(widgetID))
+	return filepath.Join(config.DataDir,
+		"memo_"+encodedUserComponent(username)+"_"+fmt.Sprintf("%x", sum[:12])+".json")
+}
+
+func legacyMemoFilePath(username, widgetID string) string {
 	safeUser := sanitizeMemoID(username)
 	safeWidget := sanitizeMemoID(widgetID)
 	return filepath.Join(config.DataDir, "memo_"+safeUser+"_"+safeWidget+".json")
@@ -709,7 +743,11 @@ func extractMemoFromUserData(userData map[string]interface{}, widgetID string) s
 	return ""
 }
 
-func ensureMemoFile(userFile, memoFile, widgetID string, preloadedData interface{}, userData map[string]interface{}) (MemoFileData, error) {
+func ensureMemoFile(userFile, username, widgetID string, preloadedData interface{}, userData map[string]interface{}) (MemoFileData, error) {
+	memoFile := memoFilePath(username, widgetID)
+	if legacyMigrationSafe(username) {
+		migrateLegacyFile(legacyMemoFilePath(username, widgetID), memoFile)
+	}
 	var data MemoFileData
 	if err := utils.ReadJSON(memoFile, &data); err == nil {
 		if data.Mode != "simple" && data.Mode != "rich" {
@@ -773,11 +811,9 @@ func GetMemo(c *gin.Context) {
 	if username == "admin" && sysConfig.AuthMode == "single" {
 		userFile = filepath.Join(config.DataDir, "data.json")
 	}
-	memoFile := memoFilePath(username, widgetID)
-
 	memoFileMu.Lock()
 	defer memoFileMu.Unlock()
-	data, err := ensureMemoFile(userFile, memoFile, widgetID, nil, nil)
+	data, err := ensureMemoFile(userFile, username, widgetID, nil, nil)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to read memo"})
 		return
@@ -798,7 +834,7 @@ func SaveMemo(c *gin.Context) {
 	}
 
 	var payload SaveMemoPayload
-	if err := c.ShouldBindJSON(&payload); err != nil {
+	if err := bindJSONLimited(c, &payload, maxMemoBodyBytes); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid JSON"})
 		return
 	}
@@ -830,12 +866,10 @@ func SaveMemo(c *gin.Context) {
 	if username == "admin" && sysConfig.AuthMode == "single" {
 		userFile = filepath.Join(config.DataDir, "data.json")
 	}
-	memoFile := memoFilePath(username, widgetID)
-
 	memoFileMu.Lock()
 	defer memoFileMu.Unlock()
 
-	current, err := ensureMemoFile(userFile, memoFile, widgetID, nil, nil)
+	current, err := ensureMemoFile(userFile, username, widgetID, nil, nil)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to read memo"})
 		return
@@ -870,7 +904,7 @@ func SaveMemo(c *gin.Context) {
 		ServerTS: nextTS,
 		Mode:     nextMode,
 	}
-	if err := utils.WriteJSON(memoFile, next); err != nil {
+	if err := utils.WriteJSON(memoFilePath(username, widgetID), next); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save memo"})
 		return
 	}
@@ -940,7 +974,12 @@ func computeWidgetDiff(oldData, newData map[string]interface{}) (changed []strin
 	return changed, deleted, structureChanged
 }
 
-func SaveData(c *gin.Context) {
+func SaveData(c *gin.Context) { saveData(c, false) }
+
+// saveData 是 SaveData/ImportData 共用实现。importMode=true 时为用户显式
+// 导入覆盖：不要求 version、不做三方合并、不接受 payload 里的 password
+// （导入永不改密），请求体上限放宽到 32MB。
+func saveData(c *gin.Context, importMode bool) {
 	start := time.Now() // 记录开始时间，监控慢请求
 	username := c.GetString("username")
 	if username == "" {
@@ -953,9 +992,21 @@ func SaveData(c *gin.Context) {
 	}
 
 	// 1. Bind to map to capture EVERYTHING sent by frontend
+	bodyLimit := int64(maxSaveDataBodyBytes)
+	if importMode {
+		bodyLimit = maxImportBodyBytes
+	}
 	var payload map[string]interface{}
-	if err := c.ShouldBindJSON(&payload); err != nil {
+	if err := bindJSONLimited(c, &payload, bodyLimit); err != nil {
 		log.Printf("SaveData 解析 JSON 失败 user=%s err=%v elapsed=%dms", username, err, time.Since(start).Milliseconds())
+		if isBodyTooLarge(err) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Request body too large"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid JSON"})
+		return
+	}
+	if payload == nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid JSON"})
 		return
 	}
@@ -972,8 +1023,16 @@ func SaveData(c *gin.Context) {
 	defer saveDataMu.Unlock()
 
 	// 2. Read existing data to map to preserve EVERYTHING in file
+	// N4：既有文件损坏/不可读（非 NotExist）时拒绝保存，绝不以空 existing
+	// 覆盖——旧逻辑会抹掉全部配置且 password 缺失回落默认口令。
+	// 文件缺失同样拒绝：登录态用户的文件本应存在，缺失属异常状态，
+	// 在此新建无 password 文件只会制造回落/锁死面。
 	var existingData map[string]interface{}
-	utils.ReadJSON(userFile, &existingData)
+	if err := utils.ReadJSON(userFile, &existingData); err != nil {
+		log.Printf("SaveData 拒绝保存：既有用户文件不可读 user=%s err=%v", username, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Existing user data is corrupted or missing; refusing to overwrite"})
+		return
+	}
 	if existingData == nil {
 		existingData = make(map[string]interface{})
 	}
@@ -988,16 +1047,24 @@ func SaveData(c *gin.Context) {
 	// 三方合并模式：前端携带 base 基线时，不再以「版本号不一致」直接 409，
 	// 而是基于 base(上次同步基线) / local(本次提交) / server(服务端最新) 逐字段合并，
 	// 从根上消除多端「整份文档全量覆盖」造成的互相清空。
+	// N4：普通保存 version 必填，省略即拒绝，杜绝绕乐观锁整表覆盖。
+	// 前端全部保存路径（save.ts 主保存/冲突重试/离线队列、sync.ts）均带
+	// version；导入是显式覆盖动作，豁免 version 要求（见 saveData 注释）。
+	if !importMode && !hasClientVersion {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "version is required", "currentVersion": existingVersion})
+		return
+	}
+
 	var baseDoc map[string]interface{}
 	mergeMode := false
-	if raw, ok := payload["base"]; ok {
+	if raw, ok := payload["base"]; ok && !importMode {
 		if bm, ok := raw.(map[string]interface{}); ok {
 			baseDoc = bm
 			mergeMode = true
 		}
 	}
 
-	if hasClientVersion && clientVersion != existingVersion && !mergeMode {
+	if !importMode && hasClientVersion && clientVersion != existingVersion && !mergeMode {
 		c.JSON(http.StatusConflict, gin.H{"error": "Version conflict", "currentVersion": existingVersion})
 		return
 	}
@@ -1005,6 +1072,10 @@ func SaveData(c *gin.Context) {
 	payload["version"] = newVersion
 
 	// 3. Handle Password Hashing
+	// 导入永不改密：payload 里的 password 一律丢弃、保留现有。
+	if importMode {
+		delete(payload, "password")
+	}
 	// Check if payload has a password string
 	if pwd, ok := payload["password"].(string); ok && pwd != "" {
 		if msg := validateNewPassword(pwd); msg != "" {
@@ -1020,9 +1091,19 @@ func SaveData(c *gin.Context) {
 		payload["password"] = hashed
 		payload["authVersion"] = normalizeVersion(existingData["authVersion"]) + 1
 	} else {
-		// Keep existing password
+		// N4：payload 无 password（或为空/非字符串）时保留现有 password，
+		// 绝不写出无 password 文件导致登录回落默认口令。
 		if existingPwd, ok := existingData["password"]; ok {
 			payload["password"] = existingPwd
+		} else {
+			delete(payload, "password")
+		}
+		// authVersion 只由改密路径递增，payload 里写什么都不采信，
+		// 防止回滚 authVersion 复活已吊销的旧 JWT。
+		if existingAV, ok := existingData["authVersion"]; ok {
+			payload["authVersion"] = existingAV
+		} else {
+			delete(payload, "authVersion")
 		}
 	}
 
@@ -1169,13 +1250,9 @@ func SaveData(c *gin.Context) {
 		}
 	}
 
-	// Single-user mode always persists as admin to avoid stale imported usernames leaking back.
-	if username == "admin" && sysConfig.AuthMode == "single" {
-		payload["username"] = "admin"
-	} else if _, ok := payload["username"]; !ok {
-		// Ensure username is set
-		payload["username"] = username
-	}
+	// username 恒为当前登录用户，payload/导入文件里的 username 不采信，
+	// 避免陈旧或伪造的 username 写回数据文件。
+	payload["username"] = username
 	normalizeEmbeddedAssetRefs(payload)
 
 	if err := utils.WriteJSON(userFile, payload); err != nil {
@@ -1220,10 +1297,9 @@ func SaveData(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
-// ImportData handles importing JSON configuration
+// ImportData handles importing JSON configuration（显式覆盖语义，见 saveData）。
 func ImportData(c *gin.Context) {
-	// Re-use SaveData logic as it handles the exact same payload structure
-	SaveData(c)
+	saveData(c, true)
 }
 
 func SaveDefault(c *gin.Context) {
@@ -1293,8 +1369,13 @@ func ResetData(c *gin.Context) {
 	}
 
 	// Read current data to preserve password/username
+	// N4：当前文件损坏/缺失时拒绝重置，绝不写出无 password 的文件。
 	var currentData map[string]interface{}
-	utils.ReadJSON(userFile, &currentData)
+	if err := utils.ReadJSON(userFile, &currentData); err != nil {
+		log.Printf("ResetData 拒绝重置：当前用户文件不可读 user=%s err=%v", username, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Current user data is corrupted or missing; refusing to reset"})
+		return
+	}
 
 	// Merge: Use default data, but keep current password and username
 	if currentData != nil {
@@ -1319,6 +1400,8 @@ func ResetData(c *gin.Context) {
 		}
 		// Password might be missing if it was empty
 	}
+	// 版本号单调递增，避免重置后 version 回退使乐观锁失效。
+	defaultData["version"] = normalizeVersion(currentData["version"]) + 1
 
 	if err := utils.WriteJSON(userFile, defaultData); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to reset data"})
@@ -1342,7 +1425,7 @@ func UpdateSystemConfig(c *gin.Context) {
 	}
 
 	var payload map[string]interface{}
-	if err := c.ShouldBindJSON(&payload); err != nil {
+	if err := bindJSONLimited(c, &payload, maxSmallBodyBytes); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid JSON"})
 		return
 	}

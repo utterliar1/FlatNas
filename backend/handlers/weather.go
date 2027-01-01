@@ -152,6 +152,7 @@ func BindWeatherHandlers(server *socketio.Server) {
 			return
 		}
 		cacheKey := buildWeatherCacheKey(payload)
+		joinSocketResourceRoom(s, "weather", cacheKey)
 		var cached WeatherData
 		hasCache, isFresh, _, err := sharedWidgetCache.Get(widgetCacheKindWeather, cacheKey, &cached)
 		if err == nil && hasCache {
@@ -633,7 +634,7 @@ func qweatherGeoCode(city, privateKey, projectID, keyID string) (locationID, cit
 	defer resp.Body.Close()
 
 	var geoResp QWeatherGeoResponse
-	if err := json.NewDecoder(resp.Body).Decode(&geoResp); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&geoResp); err != nil {
 		return "", "", fmt.Errorf("geo API decode failed: %v", err)
 	}
 
@@ -671,7 +672,7 @@ func fetchQWeather(city, privateKey, projectID, keyID string) (*WeatherData, err
 	defer nowResp.Body.Close()
 
 	var nowResp2 QWeatherNowResponse
-	if err := json.NewDecoder(nowResp.Body).Decode(&nowResp2); err != nil {
+	if err := json.NewDecoder(io.LimitReader(nowResp.Body, 1<<20)).Decode(&nowResp2); err != nil {
 		return nil, fmt.Errorf("now weather decode failed: %v", err)
 	}
 
@@ -698,7 +699,7 @@ func fetchQWeather(city, privateKey, projectID, keyID string) (*WeatherData, err
 	defer dailyResp.Body.Close()
 
 	var dailyResp2 QWeatherDailyResponse
-	if err := json.NewDecoder(dailyResp.Body).Decode(&dailyResp2); err != nil {
+	if err := json.NewDecoder(io.LimitReader(dailyResp.Body, 1<<20)).Decode(&dailyResp2); err != nil {
 		return data, nil
 	}
 
@@ -757,7 +758,7 @@ func refreshWeatherAsync(server *socketio.Server, p WeatherPayload) {
 		return
 	}
 	_ = sharedWidgetCache.Set(widgetCacheKindWeather, buildWeatherCacheKey(p), data, weatherTTL(p), "ok")
-	server.BroadcastToNamespace("/", "weather:data", gin.H{"city": p.City, "data": data})
+	server.BroadcastToRoom("/", socketResourceRoom("weather", buildWeatherCacheKey(p)), "weather:data", gin.H{"city": p.City, "data": data})
 }
 
 // fetchOpenMeteoWithGeoCache uses the persistent geocoding cache
@@ -820,7 +821,7 @@ func geocodeWithLang(city, lang string, client *http.Client) (*GeoCoord, error) 
 	defer respGeo.Body.Close()
 
 	var geoResp OpenMeteoGeocodingResponse
-	if err := json.NewDecoder(respGeo.Body).Decode(&geoResp); err != nil {
+	if err := json.NewDecoder(io.LimitReader(respGeo.Body, 1<<20)).Decode(&geoResp); err != nil {
 		return nil, fmt.Errorf("geocoding decode failed: %v", err)
 	}
 
@@ -889,7 +890,7 @@ func fetchOpenMeteoWeatherData(lat, lon float64, apiName, displayName string) (*
 	defer respWeather.Body.Close()
 
 	var wResp OpenMeteoWeatherResponse
-	if err := json.NewDecoder(respWeather.Body).Decode(&wResp); err != nil {
+	if err := json.NewDecoder(io.LimitReader(respWeather.Body, 1<<20)).Decode(&wResp); err != nil {
 		return nil, fmt.Errorf("weather decode failed: %v", err)
 	}
 
@@ -1025,7 +1026,7 @@ func fetchAmap(city, key string) (*WeatherData, error) {
 	}
 	defer respLive.Body.Close()
 
-	bodyLive, _ := io.ReadAll(respLive.Body)
+	bodyLive, _ := io.ReadAll(io.LimitReader(respLive.Body, 1<<20))
 	var amapLive AmapResponse
 	json.Unmarshal(bodyLive, &amapLive)
 
@@ -1037,7 +1038,7 @@ func fetchAmap(city, key string) (*WeatherData, error) {
 	}
 	defer respForecast.Body.Close()
 
-	bodyForecast, _ := io.ReadAll(respForecast.Body)
+	bodyForecast, _ := io.ReadAll(io.LimitReader(respForecast.Body, 1<<20))
 	var amapForecast AmapResponse
 	json.Unmarshal(bodyForecast, &amapForecast)
 

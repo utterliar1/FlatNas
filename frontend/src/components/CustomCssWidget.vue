@@ -3,7 +3,7 @@ import { ref, onMounted, onUnmounted, watch, computed } from "vue";
 import { useI18n, I18nT } from "vue-i18n";
 import type { WidgetConfig } from "../types";
 import { useMainStore } from "@/stores/main";
-import { sanitizeHtml } from "@/utils/security";
+import { sanitizeHtml, shouldRunWidgetJs } from "@/utils/security";
 
 const { t } = useI18n();
 
@@ -137,7 +137,10 @@ const destroyWidgetJs = () => {
 const applyWidgetJs = () => {
   destroyWidgetJs();
   const src = jsContent.value?.trim();
-  if (!src) return;
+  // F-H3 止血：组件 JS 与全局 customJs 同一 disclaimer 门控。
+  // 未同意（或访客，访客 appConfig 的 disclaimer 恒为 false）不执行；
+  // 导入保留 JS 时 disclaimer 已被重置，必须重新同意才运行。
+  if (!shouldRunWidgetJs(store.appConfig.customJsDisclaimerAgreed, src)) return;
 
   const widgetEl = document.getElementById(`widget-${props.widget.id}`);
   if (!widgetEl) return;
@@ -295,6 +298,12 @@ watch(
   () => store.isLogged,
   (val) => { if (!val) isEditing.value = false; },
   { immediate: true },
+);
+
+// disclaimer 同意状态变化即时生效：同意后运行组件 JS，撤销后销毁。
+watch(
+  () => store.appConfig.customJsDisclaimerAgreed,
+  () => applyWidgetJs(),
 );
 </script>
 

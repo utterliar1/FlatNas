@@ -88,3 +88,15 @@ describe("compactReadingOrderLayout (guest compaction)", () => {
     expect(pos.b).toEqual([0, 1]);
   });
 });
+
+describe("clampMobileMetric (batchA)", () => {
+  it("clamps to range and falls back on invalid", async () => {
+    const { clampMobileMetric } = await import("./gridLayout");
+    expect(clampMobileMetric(10, 4, 24, 8)).toBe(10);
+    expect(clampMobileMetric(999, 4, 24, 8)).toBe(24);
+    expect(clampMobileMetric(-5, 56, 160, 88)).toBe(56);
+    expect(clampMobileMetric(undefined, 4, 24, 8)).toBe(8);
+    expect(clampMobileMetric(Number.NaN, 4, 24, 8)).toBe(8);
+    expect(clampMobileMetric(Number.POSITIVE_INFINITY, 20, 80, 42)).toBe(42);
+  });
+});

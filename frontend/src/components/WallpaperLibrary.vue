@@ -5,6 +5,7 @@ import { VueDraggable } from "vue-draggable-plus";
 import { cacheImage, getCachedImage } from "@/utils/imageCache";
 import { v4 as uuidv4 } from "uuid";
 import { acquireObjectUrl, releaseObjectUrl } from "@/utils/objectUrlRuntime";
+import { headersForUrl } from "@/utils/security";
 import OverlayMotion from "@/components/base/OverlayMotion.vue";
 import { useI18n, I18nT } from "vue-i18n";
 
@@ -17,13 +18,15 @@ const emit = defineEmits(["update:show", "select"]);
 const store = useMainStore();
 const { t } = useI18n();
 
-/** GET / multipart：只带 Bearer，不设 Content-Type（避免破坏 FormData） */
-const authHeadersOnly = (): Record<string, string> => {
+/** GET / multipart：只带 Bearer，不设 Content-Type（避免破坏 FormData）。
+ * F-H1：传入目标 URL 时跨源自动剥掉 Authorization，配置里的壁纸
+ * endpoint 被改成外站也不会外发主 token。 */
+const authHeadersOnly = (url?: string): Record<string, string> => {
   const h: Record<string, string> = {};
   // 注意：变量名不要用 t，否则会遮蔽 i18n 的 t()
   const token = store.token || localStorage.getItem("flat-nas-token");
   if (token) h["Authorization"] = `Bearer ${token}`;
-  return h;
+  return url ? headersForUrl(url, h) : h;
 };
 
 const activeTab = ref<"pc" | "mobile" | "api">("pc");
@@ -300,7 +303,7 @@ const executeUpload = async () => {
   try {
     const res = await fetch(endpoint, {
       method: "POST",
-      headers: authHeadersOnly(),
+      headers: authHeadersOnly(endpoint),
       body: formData,
     });
 
@@ -370,7 +373,7 @@ const executeDelete = async (name: string, type: "pc" | "mobile") => {
   try {
     const res = await fetch(endpoint, {
       method: "DELETE",
-      headers: store.getHeaders(),
+      headers: headersForUrl(endpoint, store.getHeaders()),
     });
 
     if (res.ok) {
@@ -737,7 +740,7 @@ const applyCustomApi = async (type: "pc" | "mobile", apply: boolean = true) => {
 
       const uploadRes = await fetch(endpoint, {
         method: "POST",
-        headers: authHeadersOnly(),
+        headers: authHeadersOnly(endpoint),
         body: formData,
       });
       

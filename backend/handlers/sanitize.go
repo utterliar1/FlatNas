@@ -33,6 +33,7 @@ var secretConfigKeys = map[string]struct{}{
 	"refreshtoken":             {},
 	"authversion":              {},
 	"accesscode":               {},
+	"userprofile":              {},
 	"lanurl":                   {},
 	"backuplanurls":            {},
 	"lanhost":                  {},
@@ -76,8 +77,36 @@ func deepCopyMap(src map[string]interface{}) map[string]interface{} {
 	return map[string]interface{}{}
 }
 
-// stripSecretFieldsRecursively 就地删除嵌套结构中的密钥类字段（入参应为副本）。
+// urlCredentialKeys 是值可能内嵌凭据（userinfo / query token）的 URL 型字段名。
+// N3：脱敏不能只删密钥键名，书签 url/backupUrls/icon、searchEngines 的
+// urlTemplate、wallpaperConfig.url、壁纸 endpoint 等值内嵌凭据一并剥离。
+var urlCredentialKeys = map[string]struct{}{
+	"url": {}, "backupurls": {}, "icon": {}, "urltemplate": {},
+	"href": {}, "link": {}, "apiurl": {}, "weatherapiurl": {},
+	"background": {}, "mobilebackground": {}, "backgroundimage": {},
+	"wallpaperapipclist":   {},
+	"wallpaperapipcupload": {}, "wallpaperapipcdeletebase": {},
+	"wallpaperpcimagebase": {}, "wallpaperapimobilelist": {},
+	"wallpaperapimobileupload": {}, "wallpaperapimobiledeletebase": {},
+	"wallpapermobileimagebase": {}, "src": {}, "avatar": {},
+}
+
+// stripURLCredentials 去掉 URL 的 userinfo 与敏感 query 参数；
+// 非 URL 字符串（SVG 图标、相对路径无 query 等）原样返回。
+func stripURLCredentials(raw string) string {
+	if !strings.Contains(raw, "://") && !strings.Contains(raw, "?") {
+		return raw
+	}
+	return stripSensitiveURLParams(stripURLUserinfo(raw))
+}
+
+// stripSecretFieldsRecursively 就地删除嵌套结构中的密钥类字段，
+// 并剥离 URL 型字段值内嵌的凭据（入参应为副本）。
 func stripSecretFieldsRecursively(value interface{}) {
+	stripSecretFieldsInner(value, "")
+}
+
+func stripSecretFieldsInner(value interface{}, parentKey string) {
 	switch v := value.(type) {
 	case map[string]interface{}:
 		for k, item := range v {
@@ -85,11 +114,23 @@ func stripSecretFieldsRecursively(value interface{}) {
 				delete(v, k)
 				continue
 			}
-			stripSecretFieldsRecursively(item)
+			if s, ok := item.(string); ok {
+				if _, isURL := urlCredentialKeys[strings.ToLower(k)]; isURL {
+					v[k] = stripURLCredentials(s)
+					continue
+				}
+			}
+			stripSecretFieldsInner(item, k)
 		}
 	case []interface{}:
-		for _, item := range v {
-			stripSecretFieldsRecursively(item)
+		for i, item := range v {
+			if s, ok := item.(string); ok {
+				if _, isURL := urlCredentialKeys[strings.ToLower(parentKey)]; isURL {
+					v[i] = stripURLCredentials(s)
+					continue
+				}
+			}
+			stripSecretFieldsInner(item, parentKey)
 		}
 	}
 }
@@ -186,7 +227,11 @@ func sanitizeGroupWhitelist(group map[string]interface{}, items []interface{}) m
 }
 
 func sanitizeItemWhitelist(item map[string]interface{}) map[string]interface{} {
-	return pickWhitelistedKeys(item, itemWhitelistKeys)
+	out := pickWhitelistedKeys(item, itemWhitelistKeys)
+	// N3：书签 url/backupUrls/icon 内嵌 userinfo/query token 剥离
+	// （访客、模板、共享分组三条下发路径共用此处）。
+	stripSecretFieldsRecursively(out)
+	return out
 }
 
 // widgetWhitelistKeys：WidgetConfig 的结构字段。data 是各组件自有结构，
@@ -217,17 +262,53 @@ func sanitizeWidgetForGuest(widget map[string]interface{}) map[string]interface{
 		if data, ok := widget["data"]; ok {
 			copied := deepCopyJSONValue(data)
 			stripSecretFieldsRecursively(copied)
+			// 音乐组件的账号标识不下发给访客（userProfile 已在密钥键名内）。
+			if strings.EqualFold(strings.TrimSpace(wType), "music") {
+				if dm, ok := copied.(map[string]interface{}); ok {
+					delete(dm, "username")
+				}
+			}
 			out["data"] = copied
 		}
 	}
 	return out
 }
 
-// sanitizeWidgetForTemplate 模板版：与访客版相同地剥离密钥与可执行内容，
-// 但 memo/customCss 组件保留非内容型配置（如标题）之外的正文一律清空，
-// 避免管理员备忘/脚本被种到新账号。
+// templateSafeWidgetTypes 是模板可保留 data 的组件类型白名单（N3）：
+// 仅纯展示偏好类（时钟样式、日历样式、热榜类型等）。todo/bookmarks/
+// iframe/music/memo/custom-css/file-transfer/rss/countdown/countup/
+// status-monitor/ip/div-card 及未知类型一律清空 data——待办文本、书签、
+// iframe 目标、音乐账号/队列、倒计时标题等私人内容不得种到新账号。
+var templateSafeWidgetTypes = map[string]struct{}{
+	"clock": {}, "calendar": {}, "calculator": {}, "hot": {},
+	"search": {}, "quote": {}, "weather": {}, "clockweather": {},
+	"amap-weather": {}, "player": {}, "sidebar": {},
+}
+
+// sanitizeWidgetForTemplate 模板版：按类型白名单保留 data，
+// 其余清空（保留结构字段使布局不塌陷，新用户自行填充）。
 func sanitizeWidgetForTemplate(widget map[string]interface{}) map[string]interface{} {
-	return sanitizeWidgetForGuest(widget)
+	out := pickWhitelistedKeys(widget, widgetWhitelistKeys)
+	wType := strings.ToLower(strings.TrimSpace(func() string { s, _ := widget["type"].(string); return s }()))
+	if wType == "memo" {
+		out["data"] = map[string]interface{}{"content": "", "server_ts": float64(0), "mode": "simple"}
+		return out
+	}
+	if _, safe := templateSafeWidgetTypes[wType]; !safe {
+		out["data"] = map[string]interface{}{}
+		return out
+	}
+	if data, ok := widget["data"]; ok {
+		copied := deepCopyJSONValue(data)
+		stripSecretFieldsRecursively(copied)
+		// 天气类组件的城市是管理员位置信息，模板不带（新用户自行设置）。
+		if dm, ok := copied.(map[string]interface{}); ok {
+			delete(dm, "city")
+			delete(dm, "location")
+		}
+		out["data"] = copied
+	}
+	return out
 }
 
 // sanitizeGroupsForGuest 只保留含公开条目的分组，条目与分组均白名单化。
@@ -331,7 +412,11 @@ func sanitizeRssFeedsForGuest(raw interface{}) []interface{} {
 		if !isPublic || !enabled {
 			continue
 		}
-		out = append(out, pickWhitelistedKeys(fm, []string{"id", "url", "title", "category", "tags", "enable", "isPublic"}))
+		clean := pickWhitelistedKeys(fm, []string{"id", "url", "title", "category", "tags", "enable", "isPublic"})
+		if u, ok := clean["url"].(string); ok {
+			clean["url"] = stripURLCredentials(u)
+		}
+		out = append(out, clean)
 	}
 	return out
 }

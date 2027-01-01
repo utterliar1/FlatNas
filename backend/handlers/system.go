@@ -67,7 +67,7 @@ func SaveCustomScripts(c *gin.Context) {
 		return
 	}
 	var payload CustomScriptsPayload
-	if err := c.ShouldBindJSON(&payload); err != nil {
+	if err := bindJSONLimited(c, &payload, maxWidgetBodyBytes); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid JSON"})
 		return
 	}
@@ -124,20 +124,39 @@ func StartIPFetcher() {
 	}()
 }
 
+// fetchIPProviderJSON N12：IP 探测走 safe client（钉公网 IP、不跟随
+// 重定向，DNS 劫持/重定向打不到内网）+ 64KB 响应上限 + 状态码校验。
+func fetchIPProviderJSON(url string) (map[string]interface{}, error) {
+	client := newSafeHTTPClient(3 * time.Second)
+	resp, err := client.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("ip provider status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, (64<<10)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > 64<<10 {
+		return nil, fmt.Errorf("ip provider response too large")
+	}
+	var result map[string]interface{}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 // fetchIPFromProvider queries a single IP provider and returns unified IPInfo
 func fetchIPFromProvider(provider string) (*IPInfo, error) {
-	client := http.Client{Timeout: 3 * time.Second}
 
 	switch provider {
 	case "ip-api":
-		resp, err := client.Get("http://ip-api.com/json/?lang=zh-CN")
+		result, err := fetchIPProviderJSON("http://ip-api.com/json/?lang=zh-CN")
 		if err != nil {
-			return nil, err
-		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		var result map[string]interface{}
-		if err := json.Unmarshal(body, &result); err != nil {
 			return nil, err
 		}
 		if status, ok := result["status"].(string); ok && status == "fail" {
@@ -162,14 +181,8 @@ func fetchIPFromProvider(provider string) (*IPInfo, error) {
 		return info, nil
 
 	case "ipwhois":
-		resp, err := client.Get("http://ipwho.is/")
+		result, err := fetchIPProviderJSON("https://ipwho.is/")
 		if err != nil {
-			return nil, err
-		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		var result map[string]interface{}
-		if err := json.Unmarshal(body, &result); err != nil {
 			return nil, err
 		}
 		if success, ok := result["success"].(bool); ok && !success {
@@ -196,14 +209,8 @@ func fetchIPFromProvider(provider string) (*IPInfo, error) {
 		return info, nil
 
 	case "ipapi-co":
-		resp, err := client.Get("https://ipapi.co/json/")
+		result, err := fetchIPProviderJSON("https://ipapi.co/json/")
 		if err != nil {
-			return nil, err
-		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		var result map[string]interface{}
-		if err := json.Unmarshal(body, &result); err != nil {
 			return nil, err
 		}
 		if reason, ok := result["reason"].(string); ok && reason != "" {
@@ -228,14 +235,8 @@ func fetchIPFromProvider(provider string) (*IPInfo, error) {
 		return info, nil
 
 	case "freeipapi":
-		resp, err := client.Get("https://freeipapi.com/api/json")
+		result, err := fetchIPProviderJSON("https://freeipapi.com/api/json")
 		if err != nil {
-			return nil, err
-		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		var result map[string]interface{}
-		if err := json.Unmarshal(body, &result); err != nil {
 			return nil, err
 		}
 		info := &IPInfo{}

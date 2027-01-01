@@ -1,7 +1,9 @@
 package handlers
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,7 +22,10 @@ import (
 
 const iconCacheGCProtectionAge = 24 * time.Hour
 
-var iconCacheRefPattern = regexp.MustCompile(`(?:/|\\/)icon-cache(?:/|\\/)([a-zA-Z0-9._-]+)`)
+// 引用形式补全（N13）：/icon-cache/<name>、相对 icon-cache/<name>、
+// JSON 转义 \/icon-cache\/<name>、URL 编码 %2Ficon-cache%2F<name>、
+// icon-cache%2F<name>；文件名本身的 URL 编码在收集时再解码一次。
+var iconCacheRefPattern = regexp.MustCompile(`(?:^|[/\\"'\s]|%2[fF])icon-cache(?:/|\\/|%2[fF])([a-zA-Z0-9._%-]+)`)
 
 type iconGCRequest struct {
 	DryRun bool `json:"dryRun"`
@@ -67,61 +72,107 @@ func CleanUnusedIconCache(c *gin.Context) {
 // collectReferencedIconCacheFiles 扫描所有可能引用 /icon-cache/ 的配置：
 // 各用户文件、data.json、default.json、config_versions 快照、
 // custom_scripts 与 memo 文件（顶层 data 目录的 JSON）。
-func collectReferencedIconCacheFiles() map[string]struct{} {
+func collectReferencedIconCacheFiles() (map[string]struct{}, error) {
 	refs := make(map[string]struct{})
-	scanFile := func(filePath string) {
+	// N13：扫描不完整（配置文件超限/不可读）时返回错误让 GC 整体放弃，
+	// 绝不基于残缺引用集删图标。文件不存在是正常情况，不算错误。
+	scanFile := func(filePath string) error {
 		info, err := os.Stat(filePath)
-		if err != nil || info.IsDir() || info.Size() == 0 || info.Size() > 32<<20 {
-			return
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if info.IsDir() || info.Size() == 0 {
+			return nil
+		}
+		if info.Size() > 32<<20 {
+			return fmt.Errorf("config file too large to scan: %s", filePath)
 		}
 		data, err := os.ReadFile(filePath)
 		if err != nil {
-			return
+			return err
 		}
 		for _, m := range iconCacheRefPattern.FindAllSubmatch(data, -1) {
 			if len(m) < 2 {
 				continue
 			}
 			name := filepath.Base(string(m[1]))
+			if decoded, derr := url.PathUnescape(name); derr == nil {
+				name = filepath.Base(decoded)
+			}
 			if name != "" && name != "." && name != ".." {
 				refs[name] = struct{}{}
 			}
 		}
+		return nil
 	}
-	scanDir := func(dir string) {
+	scanDir := func(dir string) error {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			return
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
 		}
 		for _, entry := range entries {
 			if !entry.IsDir() && strings.HasSuffix(strings.ToLower(entry.Name()), ".json") {
-				scanFile(filepath.Join(dir, entry.Name()))
+				if err := scanFile(filepath.Join(dir, entry.Name())); err != nil {
+					return err
+				}
 			}
 		}
+		return nil
 	}
 
-	scanDir(config.UsersDir)
-	scanDir(config.ConfigVersionsDir)
+	if err := scanDir(config.UsersDir); err != nil {
+		return nil, err
+	}
+	if err := scanDir(config.ConfigVersionsDir); err != nil {
+		return nil, err
+	}
 	if config.DataDir != "" {
-		scanFile(filepath.Join(config.DataDir, "data.json"))
-		scanFile(filepath.Join(config.DataDir, "custom_scripts.json"))
+		if err := scanFile(filepath.Join(config.DataDir, "data.json")); err != nil {
+			return nil, err
+		}
+		if err := scanFile(filepath.Join(config.DataDir, "custom_scripts.json")); err != nil {
+			return nil, err
+		}
 		// memo_*.json 等顶层文件
 		if entries, err := os.ReadDir(config.DataDir); err == nil {
 			for _, entry := range entries {
 				if !entry.IsDir() && strings.HasPrefix(entry.Name(), "memo_") {
-					scanFile(filepath.Join(config.DataDir, entry.Name()))
+					if err := scanFile(filepath.Join(config.DataDir, entry.Name())); err != nil {
+						return nil, err
+					}
 				}
 			}
 		}
 	}
 	if config.DefaultFile != "" {
-		scanFile(config.DefaultFile)
+		if err := scanFile(config.DefaultFile); err != nil {
+			return nil, err
+		}
 	}
-	return refs
+	return refs, nil
 }
 
 func runIconCacheGC(dryRun bool, now time.Time) (iconGCResponse, error) {
-	referenced := collectReferencedIconCacheFiles()
+	// N13：先取锁再扫描引用。saveDataMu 挡住扫描后新保存的配置引用、
+	// memoFileMu 挡住 memo 引用、iconCacheWriteMu 挡住图标写入，
+	// 三者覆盖「引用产生」的全部路径，消除先扫后锁的竞态窗口。
+	saveDataMu.Lock()
+	defer saveDataMu.Unlock()
+	memoFileMu.Lock()
+	defer memoFileMu.Unlock()
+	iconCacheWriteMu.Lock()
+	defer iconCacheWriteMu.Unlock()
+
+	referenced, err := collectReferencedIconCacheFiles()
+	if err != nil {
+		return iconGCResponse{}, err
+	}
 	entries, err := os.ReadDir(config.IconCacheDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -140,9 +191,6 @@ func runIconCacheGC(dryRun bool, now time.Time) (iconGCResponse, error) {
 		ReferencedCount: len(referenced),
 	}
 
-	// 与 icon-cache 写入互斥，避免删掉正在写入的文件
-	iconCacheWriteMu.Lock()
-	defer iconCacheWriteMu.Unlock()
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue

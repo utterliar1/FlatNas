@@ -9,6 +9,7 @@ import { acquireObjectUrl, releaseObjectUrl, touchObjectUrl } from "@/utils/obje
 import { toBackendUrl } from "@/utils/runtimeUrls";
 import OverlayMotion from "@/components/base/OverlayMotion.vue";
 import { ChunkedUploader } from "@/utils/chunkedUploader";
+import { isSameOriginUrl } from "@/utils/security";
 
 type TransferItem =
   | { id: string; type: "text"; timestamp: number; content: string }
@@ -159,7 +160,8 @@ const withAuthToken = (rawUrl?: string) => {
   if (!value) return "";
   const token = store.token || localStorage.getItem("flat-nas-token");
   const resolvedValue = toBackendUrl(value);
-  if (!token) return resolvedValue;
+  // 主 token 只拼同源 URL，跨源缩略图地址不附 token（F-H1 同原则）
+  if (!token || !isSameOriginUrl(resolvedValue)) return resolvedValue;
   try {
     const base = typeof window !== "undefined" ? window.location.origin : "http://localhost";
     const u = new URL(resolvedValue, base);
