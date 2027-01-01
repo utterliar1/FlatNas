@@ -116,7 +116,6 @@ const pushUpdate = useDebounceFn(() => {
   store.wsSend({
     type: "todo_update",
     payload: {
-      token: store.token || localStorage.getItem("flat-nas-token"),
       widgetId: props.widget.id,
       content: props.widget.data,
     },

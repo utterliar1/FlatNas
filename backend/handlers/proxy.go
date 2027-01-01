@@ -104,6 +104,14 @@ func ProxyWallpaper(c *gin.Context) {
 	}
 	defer resp.Body.Close()
 
+	// 批次 B：壁纸代理响应同样下发 sandbox CSP + nosniff——上游若返回
+	// SVG/HTML 并被直接打开，不得在同源执行脚本；作为 <img> 加载时
+	// 这些头被忽略，不影响壁纸显示。
+	c.Header("Content-Security-Policy", proxySandboxCSP)
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Cross-Origin-Resource-Policy", "same-origin")
+	c.Header("Referrer-Policy", "no-referrer")
+
 	// Copy headers
 	c.Header("Content-Type", resp.Header.Get("Content-Type"))
 	if cc := resp.Header.Get("Cache-Control"); cc != "" {
@@ -225,12 +233,7 @@ func ProxyRequest(c *gin.Context) {
 			c.Header(k, vv)
 		}
 	}
-	c.Header("X-Frame-Options", "")
-	c.Header("Content-Security-Policy", "")
-	c.Header("Content-Security-Policy-Report-Only", "")
-	c.Header("Cross-Origin-Opener-Policy", "unsafe-none")
-	c.Header("Cross-Origin-Embedder-Policy", "unsafe-none")
-	c.Header("Cross-Origin-Resource-Policy", "cross-origin")
+	applyProxySecurityHeaders(c, proxyCompatSameOrigin(c))
 	// 不透传上游 Content-Length（可能与截断后实际长度不符），
 	// 由 Go 按实际写入分块发送；上面已对声明长度做上限检查。
 	c.Writer.Header().Del("Content-Length")
@@ -527,4 +530,68 @@ func isBlockedIP(ip net.IP) bool {
 		}
 	}
 	return false
+}
+
+// --- 批次 B：iframe 代理隔离（F-H2/N10） ---
+//
+// 旧实现主动清空上游 CSP/X-Frame-Options 且前端 sandbox 带
+// allow-same-origin，被代理页以 FlatNas 同源身份运行，可读父页
+// DOM/localStorage 并移除自身 sandbox。
+//
+// 新默认（严格隔离）：所有 /proxy 响应下发 CSP sandbox（不带
+// allow-same-origin），被代理文档成为 opaque origin：读不到父页、
+// cookie、localStorage，也无法以同源身份调用 API。CSP sandbox 对
+// 非文档响应（图片/脚本/JSON fetch/下载）被浏览器忽略，故图片、
+// ctx.fetch、下载等非 iframe 用途不受影响，无需按 Accept 区分；
+// 反之按 Accept 区分可被伪造 Accept 绕过，故无条件下发。
+// 上游 CSP/XFO/COOP/COEP/CORP/Permissions-Policy 仍被剥离
+// （shouldDropProxyResponseHeader），由我们自己的头替代：XFO
+// SAMEORIGIN 只允许 FlatNas 自己 framing 代理页，防第三方站点
+// framing /proxy 内容；CORP same-origin 防跨站资源加载。
+//
+// 兼容开关（按组件 opt-in，data.allowSameOrigin，默认关）：依赖
+// 同源登录态的内嵌服务可由登录用户在组件设置中显式开启，前端在
+// /proxy URL 上带 fn_same_origin=1，后端才不下发 sandbox CSP、
+// 前端 sandbox 才恢复 allow-same-origin 旧组合。该参数本身不是
+// 秘密，防线在三处：①默认关且只有登录用户配置可设，导入配置
+// 开启时导入扫描强制报警确认；②后端只在 Sec-Fetch-Dest=iframe
+// 且 Sec-Fetch-Site=same-origin 时认账——顶层导航打开
+// /proxy?fn_same_origin=1 的链接（钓鱼）拿不到同源身份，仍是
+// opaque origin；③访客无 /proxy 权限（AuthMiddleware），公开
+// iframe 组件对访客本就加载不了代理页。老浏览器不发 Sec-Fetch-*
+// 时兼容模式自动降级为严格隔离（页面可能需重新登录内嵌服务，
+// 不会静默放宽）。
+const proxySandboxCSP = "sandbox allow-scripts allow-forms allow-popups"
+
+// proxyCompatSameOrigin 判断本次请求是否满足兼容模式的全部条件。
+func proxyCompatSameOrigin(c *gin.Context) bool {
+	if c.Query("fn_same_origin") != "1" {
+		return false
+	}
+	dest := strings.ToLower(strings.TrimSpace(c.GetHeader("Sec-Fetch-Dest")))
+	if dest != "iframe" && dest != "frame" {
+		return false
+	}
+	site := strings.ToLower(strings.TrimSpace(c.GetHeader("Sec-Fetch-Site")))
+	return site == "same-origin"
+}
+
+func applyProxySecurityHeaders(c *gin.Context, compatSameOrigin bool) {
+	h := c.Writer.Header()
+	h.Del("Content-Security-Policy-Report-Only")
+	h.Del("Cross-Origin-Embedder-Policy")
+	if compatSameOrigin {
+		// 兼容模式：不下发 sandbox CSP（用户已显式 opt-in 并知风险），
+		// 其余收紧头保留。
+		h.Del("Content-Security-Policy")
+		h.Del("Permissions-Policy")
+	} else {
+		c.Header("Content-Security-Policy", proxySandboxCSP)
+		c.Header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=()")
+	}
+	c.Header("X-Frame-Options", "SAMEORIGIN")
+	c.Header("Cross-Origin-Opener-Policy", "same-origin")
+	c.Header("Cross-Origin-Resource-Policy", "same-origin")
+	c.Header("Referrer-Policy", "no-referrer")
+	c.Header("X-Content-Type-Options", "nosniff")
 }

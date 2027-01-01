@@ -6,6 +6,7 @@ import NetworkIndicator from "./components/NetworkIndicator.vue";
 import { useMainStore } from "./stores/main";
 import type { CustomScript } from "@/types";
 import { useWindowScroll, useWindowSize } from "@vueuse/core";
+import { shouldRunGlobalJs, customJsConsentVersion } from "@/utils/customJsConsent";
 
 const store = useMainStore();
 const { y } = useWindowScroll();
@@ -169,16 +170,16 @@ const customJsRuntime = (() => {
   };
 
   // ctx.fetch: auto-proxies cross-origin requests through /proxy?url=
+  // 批次 B：不再自动附主 token（cookie 由浏览器同源自动携带，
+  // /proxy 鉴权走 cookie）。自定义 JS 本身仍是同源代码，cookie
+  // 环境凭据的残余风险靠本地同意+访客不执行止血，全沙箱见架构项。
   const ctxFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     try {
       const urlStr = typeof input === "string" ? input : (input instanceof URL ? input.href : (input as Request).url);
       if (urlStr.startsWith("http")) {
         const parsed = new URL(urlStr);
         if (parsed.hostname !== window.location.hostname) {
-          const headers = new Headers(init?.headers);
-          const token = localStorage.getItem("flat-nas-token");
-          if (token && !headers.has("Authorization")) headers.set("Authorization", "Bearer " + token);
-          return await window.fetch("/proxy?url=" + encodeURIComponent(urlStr), { ...init, headers });
+          return await window.fetch("/proxy?url=" + encodeURIComponent(urlStr), { ...init });
         }
       }
     } catch { /* fall through to normal fetch */ }
@@ -350,10 +351,7 @@ const fetch = async (input, init) => {
     if (typeof input === 'string' && input.startsWith('http')) {
       const url = new URL(input);
       if (url.hostname !== window.location.hostname) {
-        const headers = new Headers(init && init.headers);
-        const token = localStorage.getItem('flat-nas-token');
-        if (token && !headers.has('Authorization')) headers.set('Authorization', 'Bearer ' + token);
-        return await originalFetch('/proxy?url=' + encodeURIComponent(input), { ...(init || {}), headers });
+        return await originalFetch('/proxy?url=' + encodeURIComponent(input), { ...(init || {}) });
       }
     }
   } catch (e) {}
@@ -381,17 +379,21 @@ const fetch = async (input, init) => {
   return { apply, destroy: doDestroy };
 })();
 
+// 批次 B：执行门控 = 已登录 + 本机同意且脚本哈希匹配。
+// 服务端同步的 customJsDisclaimerAgreed 不再让访客/其他设备执行。
 watch(
   [
     () => store.appConfig.customJs,
     () => store.appConfig.customJsList,
-    () => store.appConfig.customJsDisclaimerAgreed,
+    () => store.isLogged,
+    () => customJsConsentVersion.value,
   ],
-  ([newJs, newList, agreed]) => {
+  ([newJs, newList]) => {
+    const agreed = shouldRunGlobalJs(store.isLogged, newJs, newList);
     if (newList && newList.length > 0) {
-      void customJsRuntime.apply(newList, Boolean(agreed));
+      void customJsRuntime.apply(newList, agreed);
     } else {
-      void customJsRuntime.apply(String(newJs || ""), Boolean(agreed));
+      void customJsRuntime.apply(String(newJs || ""), agreed);
     }
   },
   { immediate: true },

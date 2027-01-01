@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"flatnasgo-backend/config"
+	"flatnasgo-backend/middleware"
 	"flatnasgo-backend/models"
 
 	"github.com/gin-gonic/gin"
@@ -166,13 +167,10 @@ func unlockClearAttempts(ip string) {
 // 用于决定解锁 Cookie 是否加 Secure 标记：内网 HTTP 场景下若强加 Secure，浏览器将
 // 拒发该 Cookie 导致解锁完全失效，故按实际协议自适应。
 func requestIsSecure(c *gin.Context) bool {
-	if c.Request.TLS != nil {
-		return true
-	}
-	if strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https") {
-		return true
-	}
-	return false
+	// 批次 B：与登录 cookie 共用判定——仅直连 TLS 或可信私网对端
+	// （lucky）声明 X-Forwarded-Proto: https 时为真，公网直连者
+	// 伪造该头不再影响 cookie 属性。
+	return middleware.RequestIsSecure(c)
 }
 
 // clientRateKey 返回用于限流的客户端标识。

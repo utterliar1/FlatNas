@@ -108,14 +108,12 @@ export const headersForUrl = (
   if (isSameOriginUrl(url, origin)) return { ...headers };
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(headers)) {
-    if (k.toLowerCase() !== "authorization") out[k] = v;
+    const lower = k.toLowerCase();
+    // Authorization 不外发；X-Requested-With 跨源会触发 CORS 预检，一并剥掉
+    if (lower !== "authorization" && lower !== "x-requested-with") out[k] = v;
   }
   return out;
 };
-
-/** 组件 JS 是否可运行：与全局 customJs 同一 disclaimer 门控（F-H3 止血）。 */
-export const shouldRunWidgetJs = (disclaimerAgreed: unknown, src: unknown): boolean =>
-  disclaimerAgreed === true && typeof src === "string" && src.trim().length > 0;
 
 // ─── URL 内嵌凭据剥离（F-M2/N3 前端侧）─────────────────────────────────────
 const SENSITIVE_QUERY_KEYS = new Set([
@@ -503,6 +501,24 @@ const processImportedConfig = <T>(data: T, strip: boolean): ImportSanitizeResult
       if (typeof d.html === "string" && EXECUTABLE_HTML_RE.test(d.html)) {
         findings.add("widgetHtml");
         if (strip) d.html = sanitizeHtml(d.html);
+      }
+      // 批次 B（F-H2）：iframe 代理与同源兼容开关导入风险。
+      // https iframe + useProxy 会经本站代理加载外部页（严格隔离下
+      // 已是 opaque origin，但仍是外部内容进驻组件），必须提示确认；
+      // allowSameOrigin=true 等于把同源身份交给内嵌页，导入时强制
+      // 报警，剥离模式一律关掉（访客/导入配置不得默认开启）。
+      if (obj.type === "iframe") {
+        const iframeUrl = [d.url, d.wanUrl, d.lanUrl].find(
+          (v) => typeof v === "string" && v.trim(),
+        ) as string | undefined;
+        if (d.useProxy === true && iframeUrl && /^https:\/\//i.test(iframeUrl.trim())) {
+          findings.add("iframeProxy");
+          if (strip) d.useProxy = false;
+        }
+        if (d.allowSameOrigin === true) {
+          findings.add("iframeSameOrigin");
+          if (strip) d.allowSameOrigin = false;
+        }
       }
       if (obj.type === "memo") {
         for (const memoKey of ["content", "rich"] as const) {

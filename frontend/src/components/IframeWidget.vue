@@ -5,6 +5,7 @@ import type { WidgetConfig } from "@/types";
 import { useElementSize } from "@vueuse/core";
 import { useMainStore } from "../stores/main";
 import { safeHref } from "@/utils/security";
+import { iframeSandboxAttrs, buildIframeSrc } from "@/utils/iframeSandbox";
 
 const props = defineProps<{
   widget: WidgetConfig;
@@ -50,15 +51,17 @@ const rawTargetUrl = computed(() => {
 // javascript:/data: 等非 http(s) 的 iframe 地址一律拦截（导入配置可携带）
 const isBlocked = computed(() => !!rawTargetUrl.value && !safeHref(rawTargetUrl.value));
 
+// 批次 B：默认严格隔离；allowSameOrigin 兼容开关仅登录用户生效。
+const sandboxAttrs = computed(() =>
+  iframeSandboxAttrs(props.widget.data?.allowSameOrigin, store.isLogged),
+);
+
 const currentUrl = computed(() => {
   if (isBlocked.value) {
     return "";
   }
   const url = safeHref(rawTargetUrl.value);
-  if (props.widget.data?.useProxy && url) {
-    return `/proxy?url=${encodeURIComponent(url)}`;
-  }
-  return url;
+  return buildIframeSrc(url, props.widget.data?.useProxy, sandboxAttrs.value.compat);
 });
 
 const scaleStyle = computed(() => {
@@ -133,8 +136,8 @@ watch(
       :class="props.isEditMode ? 'pointer-events-none' : ''"
       :style="scaleStyle"
       allowfullscreen
-      allow="geolocation; microphone; camera; midi; vr; accelerometer; gyroscope; payment; ambient-light-sensor; encrypted-media; autoplay; fullscreen; clipboard-write"
-      sandbox="allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-presentation allow-same-origin allow-scripts allow-downloads allow-pointer-lock allow-storage-access-by-user-activation allow-top-navigation-by-user-activation"
+      :allow="sandboxAttrs.allow"
+      :sandbox="sandboxAttrs.sandbox"
       referrerpolicy="no-referrer"
       loading="lazy"
       @load="onLoad"

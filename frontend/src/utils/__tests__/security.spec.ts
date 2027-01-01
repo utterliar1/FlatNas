@@ -16,7 +16,6 @@ import {
   isSameOriginUrl,
   headersForUrl,
   stripUrlCredentials,
-  shouldRunWidgetJs,
 } from "@/utils/security";
 
 describe("safeHref", () => {
@@ -388,11 +387,4 @@ describe("批次 A 前端（F-H1/F-H4/F-M2/F-H3）", () => {
     expect(out.rssFeeds[0].url).toBe("https://feed.example/rss");
   });
 
-  it("shouldRunWidgetJs：disclaimer 门控", () => {
-    expect(shouldRunWidgetJs(true, "alert(1)")).toBe(true);
-    expect(shouldRunWidgetJs(false, "alert(1)")).toBe(false);
-    expect(shouldRunWidgetJs(undefined, "alert(1)")).toBe(false);
-    expect(shouldRunWidgetJs(true, "  ")).toBe(false);
-    expect(shouldRunWidgetJs(true, undefined)).toBe(false);
-  });
 });

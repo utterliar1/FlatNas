@@ -83,7 +83,7 @@ describe('GridPanel Context Menu', () => {
             // 必须直接 seed 真正的来源 store：widgets / groups / auth。
             initialState: {
               auth: {
-                token: 'test-token',
+                loggedIn: true,
                 username: 'tester'
               },
               widgets: {

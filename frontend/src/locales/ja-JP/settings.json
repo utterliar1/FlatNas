@@ -670,7 +670,9 @@
     "qweatherProjectIdPlaceholder": "Project ID を入力",
     "clickToDownloadHelper": "{link} をクリックして制限を解除",
     "qweatherGuide": "{console} にアクセスして JWT 認証情報を取得してください。",
-    "customWeatherSourceDescFull": "入力すると、そのアドレスへ直接リクエストして天気データを取得します。レスポンス形式には次を含める必要があります：{format}"
+    "customWeatherSourceDescFull": "入力すると、そのアドレスへ直接リクエストして天気データを取得します。レスポンス形式には次を含める必要があります：{format}",
+    "helperCodeHint": "Generates a one-time handshake link (valid 5 minutes, single use). It no longer contains long-lived credentials.",
+    "jsConsentStale": "Scripts changed (or came from import/sync). They run only after you agree again on this device. Consent is stored locally only."
   },
   "networkIndicator": {
     "online": "オンライン",
@@ -1372,7 +1374,9 @@
     "restoreView": "デフォルトビューに戻す",
     "scaleToFit": "ウィンドウに合わせる",
     "openExternal": "別ウィンドウで開く（表示問題を解決）",
-    "mixedContent": "⚠️ 混合コンテンツを検出（HTTPSがHTTPを参照）"
+    "mixedContent": "⚠️ 混合コンテンツを検出（HTTPSがHTTPを参照）",
+    "allowSameOrigin": "Same-origin compatibility (off by default)",
+    "allowSameOriginRisk": "Enable only if the embedded service needs same-origin login state and breaks under strict isolation. The page can then access this site and your session; a malicious or compromised embed could steal data. Only enable for fully trusted URLs."
   },
   "musicWidget": {
     "tabLyrics": "歌詞",

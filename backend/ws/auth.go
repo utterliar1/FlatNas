@@ -1,36 +1,15 @@
 package ws
 
 import (
-	"flatnasgo-backend/config"
-	"strings"
-
-	"github.com/golang-jwt/jwt/v5"
+	"flatnasgo-backend/middleware"
 )
 
-// validateJWT 验证 JWT token，返回 username
+// validateJWT 验证 JWT token，返回 username。
+// 批次 B：与 HTTP 共用校验（含登出注销名单）。
 func validateJWT(tokenStr string) (string, bool) {
-	if tokenStr == "" {
+	id, ok := middleware.ValidateTokenString(tokenStr, "ws")
+	if !ok {
 		return "", false
 	}
-	tokenStr = strings.TrimPrefix(tokenStr, "Bearer ")
-	tok, err := jwt.Parse(
-		tokenStr,
-		func(token *jwt.Token) (interface{}, error) {
-			return []byte(config.GetSecretKeyString()), nil
-		},
-		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
-	)
-	if err != nil || tok == nil || !tok.Valid {
-		return "", false
-	}
-	if claims, ok := tok.Claims.(jwt.MapClaims); ok {
-		if username, ok := claims["username"].(string); ok && username != "" {
-			version, hasVersion := claims["authVersion"].(float64)
-			currentVersion, exists := config.GetUserAuthVersion(username)
-			if exists && hasVersion && int64(version) == currentVersion {
-				return username, true
-			}
-		}
-	}
-	return "", false
+	return id.Username, true
 }

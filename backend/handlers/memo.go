@@ -6,9 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"flatnasgo-backend/config"
+	"flatnasgo-backend/middleware"
 
-	"github.com/golang-jwt/jwt/v5"
 	socketio "github.com/googollee/go-socket.io"
 )
 
@@ -290,28 +289,11 @@ func isValidNetworkMode(mode string) bool {
 }
 
 func validateSocketToken(tokenStr string) (string, bool) {
-	if tokenStr == "" {
+	// 批次 B：与 HTTP 共用校验（含登出注销名单），cookie/Bearer/query
+	// 三种来源同一判定。
+	id, ok := middleware.ValidateTokenString(tokenStr, "socket")
+	if !ok {
 		return "", false
 	}
-	tokenStr = strings.TrimPrefix(tokenStr, "Bearer ")
-	tok, err := jwt.Parse(
-		tokenStr,
-		func(token *jwt.Token) (interface{}, error) {
-			return []byte(config.GetSecretKeyString()), nil
-		},
-		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
-	)
-	if err != nil || tok == nil || !tok.Valid {
-		return "", false
-	}
-	if claims, ok := tok.Claims.(jwt.MapClaims); ok {
-		if username, ok := claims["username"].(string); ok && username != "" {
-			version, hasVersion := claims["authVersion"].(float64)
-			currentVersion, exists := config.GetUserAuthVersion(username)
-			if exists && hasVersion && int64(version) == currentVersion {
-				return username, true
-			}
-		}
-	}
-	return "", false
+	return id.Username, true
 }

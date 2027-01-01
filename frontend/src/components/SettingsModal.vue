@@ -17,6 +17,13 @@ import { DEFAULT_NETWORK_RULES, NETWORK_PRESET_RULES } from "@/utils/network";
 import { createDefaultWidgetList } from "@/utils/widgetUtils";
 import { toApiUrl } from "@/utils/runtimeUrls";
 import {
+  hasAnyLocalConsent,
+  globalConsentMatches,
+  grantLocalConsent,
+  revokeLocalConsent,
+  customJsConsentVersion,
+} from "@/utils/customJsConsent";
+import {
   inspectImportedConfig,
   redactConfigSecrets,
   sanitizeImportedConfig,
@@ -702,9 +709,7 @@ const deleteMusicFile = async (filePath: string) => {
   if (!filePath) return;
   // Removed native confirm as per user request for cleaner UI
   try {
-    const token = localStorage.getItem("flat-nas-token");
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const headers = store.getHeaders();
 
     const res = await fetch("/api/music", {
       method: "DELETE",
@@ -737,9 +742,7 @@ const uploadMusic = async (event: Event) => {
 
   uploadStatus.value = `${t('settings.messages.uploading')} ${files.length} ${t('settings.messages.files')}`;
   try {
-    const token = localStorage.getItem("flat-nas-token");
-    const headers: Record<string, string> = {};
-    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const headers = store.getCsrfHeaders();
 
     const res = await fetch("/api/music/upload", {
       method: "POST",
@@ -936,9 +939,7 @@ const regenerateAllThumbs = async () => {
   thumbRegenerationStats.value = null;
   
   try {
-    const token = localStorage.getItem("flat-nas-token");
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const headers = store.getHeaders();
     
     const response = await fetch("/api/transfer/regenerate-thumbs", {
       method: "POST",
@@ -966,9 +967,7 @@ const regenerateAllThumbs = async () => {
 const fetchVersions = async () => {
   try {
     loadingVersions.value = true;
-    const token = localStorage.getItem("flat-nas-token");
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const headers = store.getHeaders();
     const r = await fetch("/api/config-versions", { headers });
     if (!r.ok) return;
     const j = await r.json();
@@ -980,9 +979,7 @@ const fetchVersions = async () => {
 
 const saveVersion = async () => {
   try {
-    const token = localStorage.getItem("flat-nas-token");
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const headers = store.getHeaders();
     const r = await fetch("/api/config-versions", {
       method: "POST",
       headers,
@@ -1003,9 +1000,7 @@ const saveVersion = async () => {
 const restoreVersion = async (id: string) => {
   try {
     if (!confirm(t('settings.messages.confirmRestoreVersion'))) return;
-    const token = localStorage.getItem("flat-nas-token");
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const headers = store.getHeaders();
     const r = await fetch("/api/config-versions/restore", {
       method: "POST",
       headers,
@@ -1024,9 +1019,7 @@ const restoreVersion = async (id: string) => {
 
 const deleteVersion = async (id: string) => {
   try {
-    const token = localStorage.getItem("flat-nas-token");
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const headers = store.getHeaders();
     const r = await fetch(`/api/config-versions/${encodeURIComponent(id)}`, {
       method: "DELETE",
       headers,
@@ -1051,28 +1044,56 @@ onMounted(() => {
   }
 });
 
+// 批次 B：自定义 JS 同意存本机（按设备、绑定脚本哈希），不再写
+// 服务端 appConfig。编辑器可见性看「曾同意」，执行看哈希匹配；
+// 脚本变更后需重新同意才运行。
+const customJsConsentState = computed(() => {
+  void customJsConsentVersion.value;
+  return {
+    hasConsent: hasAnyLocalConsent(),
+    matches: globalConsentMatches(store.appConfig.customJs, store.appConfig.customJsList),
+  };
+});
+const grantCustomJsConsent = () => {
+  grantLocalConsent(store.appConfig.customJs, store.appConfig.customJsList, store.widgets);
+};
+const revokeCustomJsConsent = () => {
+  revokeLocalConsent();
+};
+
 const getWebhookUrl = () => {
   return toApiUrl("/api/webhook/lucky/stun");
 };
 
-const browserHelperHandshakeLink = computed(() => {
-  if (typeof window === "undefined") return "";
-  const token = localStorage.getItem("flat-nas-token") || "";
-  if (!token) return "";
-
-  const origin = window.location.origin;
-  const url = new URL(`${origin}/`);
-  const params = new URLSearchParams();
-  params.set("flatnas-helper-handshake", "1");
-  params.set("origin", origin);
-  params.set("token", token);
-  params.set("source", "open-center");
-  url.hash = params.toString();
-  return url.toString();
-});
+// 批次 B：助手握手改一次性短码。点击时才向服务端 mint（5 分钟、
+// 单次有效），链接只带 code 不带主 token，且不再渲染进 DOM。
+// 助手拿到 code 后 POST /api/helper/exchange 换 Bearer token。
+const mintBrowserHelperHandshakeLink = async (): Promise<string> => {
+  if (typeof window === "undefined" || !store.isLogged) return "";
+  try {
+    const res = await fetch("/api/helper/code", {
+      method: "POST",
+      headers: store.getHeaders(),
+    });
+    if (!res.ok) return "";
+    const data = await res.json().catch(() => ({}));
+    if (!data.code) return "";
+    const origin = window.location.origin;
+    const url = new URL(`${origin}/`);
+    const params = new URLSearchParams();
+    params.set("flatnas-helper-handshake", "1");
+    params.set("origin", origin);
+    params.set("code", String(data.code));
+    params.set("source", "open-center");
+    url.hash = params.toString();
+    return url.toString();
+  } catch {
+    return "";
+  }
+};
 
 const copyBrowserHelperHandshakeLink = async () => {
-  const link = browserHelperHandshakeLink.value;
+  const link = await mintBrowserHelperHandshakeLink();
   if (!link) {
     alert(t('settings.messages.loginFirst'));
     return;
@@ -1081,14 +1102,18 @@ const copyBrowserHelperHandshakeLink = async () => {
   alert(t('settings.messages.copiedHandshake'));
 };
 
-const openBrowserHelperHandshakeLink = () => {
-  const link = browserHelperHandshakeLink.value;
+const openBrowserHelperHandshakeLink = async () => {
+  // 先开空白页占位，避免 await 后被弹窗拦截
+  const win = window.open("", "_blank", "noopener,noreferrer");
+  const link = await mintBrowserHelperHandshakeLink();
   if (!link) {
+    win?.close();
     alert(t('settings.messages.loginFirst'));
     return;
   }
   const safeLink = safeHref(link);
-  if (safeLink) window.open(safeLink, "_blank", "noopener,noreferrer");
+  if (win && safeLink) win.location.href = safeLink;
+  else if (safeLink) window.open(safeLink, "_blank", "noopener,noreferrer");
 };
 
 const copyWebhookUrl = () => {
@@ -1405,9 +1430,7 @@ const handleFileChange = (event: Event) => {
       importProgress.value = 0;
       importTotal.value = 0;
 
-      const token = localStorage.getItem("flat-nas-token");
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (token) headers["Authorization"] = `Bearer ${token}`;
+      const headers = store.getHeaders();
 
       const r = await fetch("/api/data/import", {
         method: "POST",
@@ -1474,9 +1497,7 @@ const handleReset = async () => {
   requestAuth(async () => {
     // 密码验证通过后直接执行
     try {
-      const token = localStorage.getItem("flat-nas-token");
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (token) headers["Authorization"] = `Bearer ${token}`;
+      const headers = store.getHeaders();
 
       const r = await fetch("/api/reset", {
         method: "POST",
@@ -1500,9 +1521,7 @@ const handleSaveAsDefault = async () => {
   requestAuth(async () => {
     // 密码验证通过后直接执行
     try {
-      const token = localStorage.getItem("flat-nas-token");
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (token) headers["Authorization"] = `Bearer ${token}`;
+      const headers = store.getHeaders();
 
       const r = await fetch("/api/default/save", {
         method: "POST",
@@ -2851,6 +2870,23 @@ watch(activeTab, (val) => {
                       </button>
                     </div>
                   </div>
+                  <div class="flex items-start justify-between gap-3 rounded-lg border border-amber-100 bg-amber-50/60 p-2.5">
+                    <div class="min-w-0">
+                      <span class="block text-xs font-bold text-gray-700">{{ $t('settings.iframeWidget.allowSameOrigin') }}</span>
+                      <span class="block text-[10px] text-amber-700 mt-0.5">{{ $t('settings.iframeWidget.allowSameOriginRisk') }}</span>
+                    </div>
+                    <label class="relative inline-flex items-center cursor-pointer shrink-0 mt-0.5">
+                      <input
+                        type="checkbox"
+                        v-model="w.data.allowSameOrigin"
+                        class="sr-only peer"
+                        @change="store.markDirty()"
+                      />
+                      <div
+                        class="w-9 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-amber-500"
+                      ></div>
+                    </label>
+                  </div>
                   <p class="text-[10px] text-gray-500 mt-1">
                     <i18n-t keypath="settings.extraSections.clickToDownloadHelper" tag="span">
                       <template #link>
@@ -3301,16 +3337,10 @@ watch(activeTab, (val) => {
                 </div>
               </div>
 
-              <template v-if="browserHelperHandshakeLink">
-                <a
-                  :href="browserHelperHandshakeLink"
-                  :data-flatnas-helper-link="browserHelperHandshakeLink"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="block w-full px-3 py-2 rounded-lg border border-gray-200 bg-white text-[11px] text-blue-600 break-all hover:border-blue-300 transition-colors"
-                >
-                  {{ browserHelperHandshakeLink }}
-                </a>
+              <template v-if="store.isLogged">
+                <p class="text-[11px] text-gray-500">
+                  {{ $t('settings.extraSections.helperCodeHint') }}
+                </p>
                 <div class="flex flex-wrap items-center gap-2">
                   <button
                     @click="copyBrowserHelperHandshakeLink"
@@ -3567,7 +3597,7 @@ watch(activeTab, (val) => {
               <h4 class="text-base font-bold mb-4 text-gray-900">{{ $t('settings.extraSections.customJs') }}</h4>
 
               <div
-                v-if="!store.appConfig.customJsDisclaimerAgreed"
+                v-if="!customJsConsentState.hasConsent"
                 class="p-4 bg-white rounded-lg border border-gray-200 shadow-sm"
               >
                 <h5 class="font-bold text-gray-700 mb-2 flex items-center gap-2">{{ $t('settings.extraSections.jsDisclaimerTitle') }}</h5>
@@ -3585,7 +3615,8 @@ watch(activeTab, (val) => {
                 <label class="flex items-center gap-2 cursor-pointer select-none">
                   <input
                     type="checkbox"
-                    v-model="store.appConfig.customJsDisclaimerAgreed"
+                    :checked="false"
+                    @change="grantCustomJsConsent"
                     class="w-4 h-4 text-gray-900 rounded border-gray-300 focus:ring-blue-400 accent-blue-400"
                   />
                   <span class="text-sm font-medium text-gray-700"
@@ -3602,10 +3633,22 @@ watch(activeTab, (val) => {
                   :placeholder="$t('settings.extraSections.customJsInputPlaceholder')"
                   @change="store.updateCustomScripts()"
                 />
+                <div
+                  v-if="!customJsConsentState.matches"
+                  class="mt-2 flex items-center justify-between gap-3 rounded-lg border border-amber-100 bg-amber-50/60 px-3 py-2"
+                >
+                  <span class="text-[11px] text-amber-700">{{ $t('settings.extraSections.jsConsentStale') }}</span>
+                  <button
+                    @click="grantCustomJsConsent"
+                    class="shrink-0 text-xs font-bold text-amber-700 underline"
+                  >
+                    {{ $t('settings.extraSections.jsDisclaimerAgree') }}
+                  </button>
+                </div>
                 <div class="text-xs text-gray-500 mt-2 flex justify-between items-center">
                   <span>{{ $t('settings.extraSections.customJsTip') }}</span>
                   <button
-                    @click="store.appConfig.customJsDisclaimerAgreed = false"
+                    @click="revokeCustomJsConsent"
                     class="text-xs text-gray-500 hover:text-gray-600 underline"
                   >
                     {{ $t('settings.extraSections.revokeDisclaimer') }}

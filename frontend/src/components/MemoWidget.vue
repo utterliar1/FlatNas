@@ -632,7 +632,6 @@ const performBroadcast = () => {
     store.wsSend({
       type: "memo_update",
       payload: {
-        token: store.token || localStorage.getItem("flat-nas-token"),
         widgetId: props.widget.id,
         content: payload,
       },

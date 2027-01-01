@@ -30,11 +30,7 @@ export const useNetworkStore = defineStore("network", () => {
     return (Date.now() - lastPingAt.value) > thresholdMs;
   };
 
-  const getHeaders = (): Record<string, string> => {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (auth.token) headers["Authorization"] = `Bearer ${auth.token}`;
-    return headers;
-  };
+  const getHeaders = (): Record<string, string> => auth.getHeaders();
 
   const getHeartbeatInterval = () =>
     configStore.forceNetworkMode === "latency"
@@ -47,9 +43,9 @@ export const useNetworkStore = defineStore("network", () => {
       ? NETWORK_HEARTBEAT_CHECK_INTERVAL_LATENCY : NETWORK_HEARTBEAT_CHECK_INTERVAL;
 
   const emitNetworkHeartbeat = (wsSend: (msg: Record<string, unknown>) => void) => {
-    const t = auth.token || localStorage.getItem("flat-nas-token");
-    if (!t) return;
-    wsSend({ type: "network_heartbeat", payload: { token: t } });
+    // 批次 B：WS 连接已由 cookie 预授权，心跳不再携带 token。
+    if (!auth.isLogged) return;
+    wsSend({ type: "network_heartbeat", payload: {} });
   };
 
   const updateNetworkSyncMode = (active: boolean) => {
@@ -185,7 +181,7 @@ export const useNetworkStore = defineStore("network", () => {
   const fetchCustomScripts = async () => {
     try {
       const headers = getHeaders();
-      if (!auth.token) return;
+      if (!auth.isLogged) return;
       const res = await fetch("/api/custom-scripts", { headers });
       if (res.ok) {
         const data = await res.json();

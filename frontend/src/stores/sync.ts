@@ -398,16 +398,11 @@ export const useSyncStore = defineStore("sync", () => {
     if (cacheStore.isFetchingData) return;
     cacheStore.isFetchingData = true;
     try {
-      const headers: Record<string, string> = {};
-      if (auth.token) headers["Authorization"] = `Bearer ${auth.token}`;
-      const res = await fetch(`/api/data`, { headers });
+      const res = await fetch(`/api/data`, { headers: auth.getHeaders() });
       if (res.status === 401) {
         // 令牌失效（过期/被清除）：切回访客态并清除无效凭据，避免一直以登录身份
         // 拿到 401 却静默返回、界面卡在「已登录但无数据」。
-        auth.token = "";
-        auth.username = "";
-        localStorage.removeItem("flat-nas-token");
-        localStorage.removeItem("flat-nas-username");
+        auth.clearLocalAuth();
         return;
       }
       if (!res.ok) return;
@@ -429,8 +424,7 @@ export const useSyncStore = defineStore("sync", () => {
   // ---- 增量合并：批量拉取变化的 widget ----
   const fetchAndMergeWidgets = async (changedIds: string[], deletedIds: string[]) => {
     try {
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (auth.token) headers["Authorization"] = `Bearer ${auth.token}`;
+      const headers = auth.getHeaders();
       const res = await fetch("/api/widgets/batch", {
         method: "POST",
         headers,
@@ -474,7 +468,9 @@ export const useSyncStore = defineStore("sync", () => {
       const isReconnect = wsWasConnectedBefore;
       if (!isReconnect) isFirstConnect = false;
       wsWasConnectedBefore = true;
-      if (auth.isLogged && auth.token) wsSend({ type: "auth", payload: { token: auth.token } });
+      // 批次 B：WS 握手 cookie 已预授权；auth 消息不再携带明文 token
+      // （存量 token 未迁移完时仍带上，兼容旧后端）。
+      if (auth.isLogged) wsSend({ type: "auth", payload: auth.token ? { token: auth.token } : {} });
       networkStore.startNetworkHeartbeat(wsSend);
       startWsHealthCheck();
       startVersionCheck();
@@ -636,6 +632,8 @@ export const useSyncStore = defineStore("sync", () => {
     isInitializing = true;
     initCompleted.value = false;
     initBroadcastChannel();
+    // 批次 B：先确认/迁移 cookie 会话，再决定 WS 与缓存归属。
+    await auth.ensureSession();
     // Only open WS when authenticated; avoid meaningless guest reconnect loops
     if (typeof window !== "undefined" && auth.isLogged && status.value !== "OPEN") wsOpen();
     cacheStore.hasServerSnapshot = false;
@@ -731,11 +729,9 @@ export const useSyncStore = defineStore("sync", () => {
     } catch (e) {
       console.warn("[Logout] offline queue cleanup failed", e);
     }
-    auth.token = "";
-    auth.username = "";
+    // 服务端登出：清 cookie + 注销 token（失败也继续本地清理）
+    await auth.logout();
     accessUnlockedThisRuntime = false;
-    localStorage.removeItem("flat-nas-token");
-    localStorage.removeItem("flat-nas-username");
     localStorage.removeItem("flat-nas-data-cache");
     // 清空内存中的用户态数据，避免上一账号的分组/组件/配置在读回访客数据前
     // 短暂残留（或被后续逻辑误用）。期间抑制脏标记，防止清空动作本身触发自动保存。

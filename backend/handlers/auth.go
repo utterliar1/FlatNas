@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flatnasgo-backend/config"
+	"flatnasgo-backend/middleware"
 	"flatnasgo-backend/models"
 	"flatnasgo-backend/utils"
 	"fmt"
@@ -18,7 +19,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -344,16 +344,14 @@ func Login(c *gin.Context) {
 				return
 			}
 		}
-		token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-			"username":    req.Username,
-			"authVersion": user.AuthVersion,
-			"exp":         time.Now().Add(time.Hour * 24 * 30).Unix(),
-		})
-		tokenString, err := token.SignedString([]byte(config.GetSecretKeyString()))
+		// 批次 B：登录种 HttpOnly cookie（新前端主凭据）；响应体仍带
+		// token 供旧前端/助手双接受过渡，新前端不落 localStorage。
+		tokenString, err := middleware.IssueAuthToken(req.Username, user.AuthVersion, time.Now().Add(middleware.AuthTokenTTL))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to sign token"})
 			return
 		}
+		middleware.SetAuthCookie(c, tokenString, 0)
 		c.JSON(http.StatusOK, gin.H{"success": true, "token": tokenString, "username": req.Username})
 	} else {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Password incorrect"})

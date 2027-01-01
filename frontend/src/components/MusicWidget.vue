@@ -1017,7 +1017,7 @@ const resolveUrl = (url?: string): string | undefined => {
 
   if (url.startsWith("http")) {
     const proxyUrl = `${API_BASE.value}/proxy-image?url=${encodeURIComponent(url)}`;
-    return token ? `${proxyUrl}&token=${token}` : proxyUrl;
+    return token ? `${proxyUrl}&token=${encodeURIComponent(token)}` : proxyUrl;
   }
 
   const baseUrl = API_BASE.value.replace(/\/api(\/v\d+)?$/, "");
@@ -1025,7 +1025,7 @@ const resolveUrl = (url?: string): string | undefined => {
     ? `${baseUrl}${url}`
     : `${baseUrl}/${url}`;
   return token
-    ? `${fullUrl}${fullUrl.includes("?") ? "&" : "?"}token=${token}`
+    ? `${fullUrl}${fullUrl.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`
     : fullUrl;
 };
 
@@ -1037,7 +1037,7 @@ const getCoverUrl = (track: Track): string | undefined => {
   // If no coverUrl, try Subsonic fallback
   if (!coverUrl && track.id) {
     const url = `${API_BASE.value}/subsonic/rest/getCoverArt?id=track:${track.id}`;
-    const finalUrl = token ? `${url}&token=${token}` : url;
+    const finalUrl = token ? `${url}&token=${encodeURIComponent(token)}` : url;
     return store.getAssetUrl(finalUrl);
   }
 
@@ -1246,7 +1246,7 @@ const playTrack = async (
       const token = props.widget.data?.token;
       url = `${API_BASE.value}/tracks/${encodeURIComponent(track.id)}/stream`;
       if (token) {
-        url += url.includes("?") ? `&token=${token}` : `?token=${token}`;
+        url += url.includes("?") ? `&token=${encodeURIComponent(token)}` : `?token=${encodeURIComponent(token)}`;
       }
     }
 

@@ -197,6 +197,14 @@ func main() {
 	}
 	r.Use(middleware.RecoveryMiddleware())
 	r.Use(middleware.GzipDecompressMiddleware())
+	// F-M6：全站 Referrer-Policy，防内网地址/路径经 Referer 外泄给
+	// 第三方图标/壁纸源；nosniff 防内容嗅探升级。下游 handler 可
+	// 覆盖同名头（如 /proxy 的 sandbox CSP、SVG 静态头）。
+	r.Use(func(c *gin.Context) {
+		c.Header("Referrer-Policy", "no-referrer")
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Next()
+	})
 
 	basePath := normalizeBasePath(os.Getenv("BASE_PATH"))
 	wsPath := mountPath(basePath, "/ws")
@@ -263,8 +271,21 @@ func main() {
 	})
 	server.OnConnect("/", func(s socketio.Conn) error {
 		s.SetContext("")
-		u := s.URL()
-		token := strings.TrimSpace(u.Query().Get("token"))
+		// 批次 B：握手 cookie 优先（浏览器自动携带），query token /
+		// Authorization 头仅作旧客户端过渡。
+		token := ""
+		if cookieHeader := s.RemoteHeader().Get("Cookie"); cookieHeader != "" {
+			if req, err := http.NewRequest(http.MethodGet, "/", nil); err == nil {
+				req.Header.Set("Cookie", cookieHeader)
+				if ck, err := req.Cookie(middleware.AuthCookieName); err == nil {
+					token = ck.Value
+				}
+			}
+		}
+		if token == "" {
+			u := s.URL()
+			token = strings.TrimSpace(u.Query().Get("token"))
+		}
 		if token == "" {
 			token = strings.TrimSpace(s.RemoteHeader().Get("Authorization"))
 		}
@@ -409,6 +430,11 @@ func main() {
 	api := r.Group(apiPath)
 	{
 		api.POST("/login", middleware.LoginRateLimit(), handlers.Login)
+		api.POST("/logout", middleware.OptionalAuthMiddleware(), handlers.Logout)
+		api.GET("/auth/me", middleware.OptionalAuthMiddleware(), handlers.AuthMe)
+		api.POST("/auth/session", middleware.AuthMiddleware(), handlers.AuthSession)
+		api.POST("/helper/code", middleware.AuthMiddleware(), handlers.HelperCode)
+		api.POST("/helper/exchange", middleware.LoginRateLimit(), handlers.HelperExchange)
 		api.POST("/register", middleware.RegisterRateLimit(), handlers.Register)
 		api.POST("/access/unlock", handlers.UnlockAccess) // 访问码解锁（隐藏分组），公开端点，内置限流
 		api.POST("/access/lock", handlers.LockAccess)     // 重新上锁，清除解锁 Cookie
@@ -443,9 +469,9 @@ func main() {
 		api.POST("/visitor/track", middleware.OptionalAuthMiddleware(), middleware.VisitorRateLimit(), handlers.TrackVisitor)
 		api.GET("/transfer/file/:filename", middleware.OptionalAuthMiddleware(), handlers.ServeFile)
 		api.GET("/transfer/thumb/:filename/:size", middleware.OptionalAuthMiddleware(), handlers.ServeThumb)
-		api.GET("/music-list", handlers.GetMusicList) // Added Music List
-		api.GET("/backgrounds", handlers.ListBackgrounds)
-		api.GET("/mobile_backgrounds", handlers.ListMobileBackgrounds)
+		api.GET("/music-list", middleware.OptionalAuthMiddleware(), handlers.GetMusicList) // Added Music List
+		api.GET("/backgrounds", middleware.OptionalAuthMiddleware(), handlers.ListBackgrounds)
+		api.GET("/mobile_backgrounds", middleware.OptionalAuthMiddleware(), handlers.ListMobileBackgrounds)
 
 		// Protected Routes
 		authorized := api.Group("/")

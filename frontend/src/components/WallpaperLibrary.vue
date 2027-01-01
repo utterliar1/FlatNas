@@ -22,10 +22,9 @@ const { t } = useI18n();
  * F-H1：传入目标 URL 时跨源自动剥掉 Authorization，配置里的壁纸
  * endpoint 被改成外站也不会外发主 token。 */
 const authHeadersOnly = (url?: string): Record<string, string> => {
-  const h: Record<string, string> = {};
-  // 注意：变量名不要用 t，否则会遮蔽 i18n 的 t()
-  const token = store.token || localStorage.getItem("flat-nas-token");
-  if (token) h["Authorization"] = `Bearer ${token}`;
+  // 批次 B：cookie 鉴权；跨源 endpoint 剥掉 Authorization/CSRF 头，
+  // 配置里的壁纸 endpoint 被改成外站也不会外发凭据（F-H1）。
+  const h = store.getCsrfHeaders();
   return url ? headersForUrl(url, h) : h;
 };
 

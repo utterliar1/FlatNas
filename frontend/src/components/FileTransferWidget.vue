@@ -9,7 +9,7 @@ import { acquireObjectUrl, releaseObjectUrl, touchObjectUrl } from "@/utils/obje
 import { toBackendUrl } from "@/utils/runtimeUrls";
 import OverlayMotion from "@/components/base/OverlayMotion.vue";
 import { ChunkedUploader } from "@/utils/chunkedUploader";
-import { isSameOriginUrl } from "@/utils/security";
+import {} from "@/utils/security";
 
 type TransferItem =
   | { id: string; type: "text"; timestamp: number; content: string }
@@ -148,37 +148,20 @@ const toggleSelectAll = () => {
 
 const toggleSelected = (id: string) => setSelected(id, !selectedIds.value[id]);
 
-const authHeaderOnly = () => {
-  const token = store.token || localStorage.getItem("flat-nas-token");
-  const headers: Record<string, string> = {};
-  if (token) headers["Authorization"] = `Bearer ${token}`;
-  return headers;
-};
+// 批次 B：cookie 鉴权，请求头只带 CSRF 头（存量 token 未迁移完时
+// getCsrfHeaders 仍附 Bearer 过渡）。
+const authHeaderOnly = () => store.getCsrfHeaders();
 
-const withAuthToken = (rawUrl?: string) => {
+// 缩略图/预览走同源 cookie，不再把主 token 拼进 URL（进历史/日志）。
+const resolveTransferUrl = (rawUrl?: string) => {
   const value = String(rawUrl || "").trim();
   if (!value) return "";
-  const token = store.token || localStorage.getItem("flat-nas-token");
-  const resolvedValue = toBackendUrl(value);
-  // 主 token 只拼同源 URL，跨源缩略图地址不附 token（F-H1 同原则）
-  if (!token || !isSameOriginUrl(resolvedValue)) return resolvedValue;
-  try {
-    const base = typeof window !== "undefined" ? window.location.origin : "http://localhost";
-    const u = new URL(resolvedValue, base);
-    if (!u.searchParams.get("token")) {
-      u.searchParams.set("token", token);
-    }
-    if (/^https?:\/\//i.test(resolvedValue)) return u.toString();
-    return `${u.pathname}${u.search}${u.hash}`;
-  } catch {
-    const sep = resolvedValue.includes("?") ? "&" : "?";
-    return `${resolvedValue}${sep}token=${encodeURIComponent(token)}`;
-  }
+  return toBackendUrl(value);
 };
 
 const thumbUrlFor = (item: TransferItem, size: "64" | "128" | "256") => {
   if (item.type !== "file") return "";
-  return withAuthToken(item.file.thumbs?.[size]);
+  return resolveTransferUrl(item.file.thumbs?.[size]);
 };
 
 const previewPlaceholderUrl = (item?: TransferItem | null) => {

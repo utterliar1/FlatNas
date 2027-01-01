@@ -670,7 +670,9 @@
     "qweatherProjectIdPlaceholder": "Saisissez le Project ID",
     "clickToDownloadHelper": "Cliquez sur {link} pour lever la restriction",
     "qweatherGuide": "Rendez-vous sur {console} pour obtenir vos identifiants JWT.",
-    "customWeatherSourceDescFull": "Si renseigné, les données météo sont demandées directement à cette adresse. Le format de réponse doit inclure : {format}"
+    "customWeatherSourceDescFull": "Si renseigné, les données météo sont demandées directement à cette adresse. Le format de réponse doit inclure : {format}",
+    "helperCodeHint": "Generates a one-time handshake link (valid 5 minutes, single use). It no longer contains long-lived credentials.",
+    "jsConsentStale": "Scripts changed (or came from import/sync). They run only after you agree again on this device. Consent is stored locally only."
   },
   "networkIndicator": {
     "online": "En ligne",
@@ -1372,7 +1374,9 @@
     "restoreView": "Restaurer la vue par défaut",
     "scaleToFit": "Adapter à la fenêtre",
     "openExternal": "Ouvrir dans une nouvelle fenêtre (Corriger les problèmes d'affichage)",
-    "mixedContent": "⚠️ Contenu mixte détecté (HTTPS référençant HTTP)"
+    "mixedContent": "⚠️ Contenu mixte détecté (HTTPS référençant HTTP)",
+    "allowSameOrigin": "Same-origin compatibility (off by default)",
+    "allowSameOriginRisk": "Enable only if the embedded service needs same-origin login state and breaks under strict isolation. The page can then access this site and your session; a malicious or compromised embed could steal data. Only enable for fully trusted URLs."
   },
   "musicWidget": {
     "tabLyrics": "Paroles",

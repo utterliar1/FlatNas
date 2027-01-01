@@ -220,6 +220,31 @@ export const resolveManagedUrl = (value: string) => {
   return toAppUrl(raw);
 };
 
+const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+/**
+ * 批次 B CSRF：cookie 鉴权的同源写请求统一带 X-Requested-With 头
+ * （后端校验，跨站表单带不了自定义头）。只加同源请求——跨源加头会
+ * 触发 CORS 预检、弄坏第三方 API（音乐/天气等）。相对路径按同源。
+ */
+export const withCsrfHeader = (
+  url: string,
+  method: string,
+  headers: HeadersInit | undefined,
+  origin?: string,
+): HeadersInit | undefined => {
+  if (!WRITE_METHODS.has((method || "GET").toUpperCase())) return headers;
+  try {
+    const base = origin || window.location.origin;
+    if (new URL(url, base).origin !== new URL(base).origin) return headers;
+  } catch {
+    return headers;
+  }
+  const merged = new Headers(headers);
+  if (!merged.has("X-Requested-With")) merged.set("X-Requested-With", "XMLHttpRequest");
+  return merged;
+};
+
 export const installFetchUrlPatch = () => {
   if (typeof window === "undefined" || typeof window.fetch !== "function") return;
   const patchedFlag = "__flatnasFetchPatched__";
@@ -229,17 +254,22 @@ export const installFetchUrlPatch = () => {
   const patchedFetch: typeof window.fetch & { [patchedFlag]?: boolean } = ((input: RequestInfo | URL, init?: RequestInit) => {
     if (typeof Request !== "undefined" && input instanceof Request) {
       const rewritten = resolveManagedUrl(input.url);
-      if (rewritten !== input.url) {
-        return nativeFetch(new Request(rewritten, input), init);
+      const method = init?.method || input.method || "GET";
+      const headers = withCsrfHeader(rewritten, method, init?.headers ?? input.headers);
+      if (rewritten !== input.url || headers !== (init?.headers ?? input.headers)) {
+        return nativeFetch(new Request(rewritten, input), { ...init, headers });
       }
       return nativeFetch(input, init);
     }
     if (input instanceof URL) {
       const rewritten = resolveManagedUrl(input.toString());
-      return nativeFetch(rewritten, init);
+      const headers = withCsrfHeader(rewritten, init?.method || "GET", init?.headers);
+      return nativeFetch(rewritten, { ...init, headers });
     }
     if (typeof input === "string") {
-      return nativeFetch(resolveManagedUrl(input), init);
+      const rewritten = resolveManagedUrl(input);
+      const headers = withCsrfHeader(rewritten, init?.method || "GET", init?.headers);
+      return nativeFetch(rewritten, { ...init, headers });
     }
     return nativeFetch(input, init);
   }) as typeof window.fetch & { [patchedFlag]?: boolean };

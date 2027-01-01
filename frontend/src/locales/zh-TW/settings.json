@@ -670,7 +670,9 @@
     "qweatherProjectIdPlaceholder": "請輸入 Project ID",
     "clickToDownloadHelper": "點擊{link}解除限制",
     "qweatherGuide": "請前往{console}取得 JWT 憑證。",
-    "customWeatherSourceDescFull": "若填寫，將直接請求該位址取得天氣資料。回傳格式需包含：{format}"
+    "customWeatherSourceDescFull": "若填寫，將直接請求該位址取得天氣資料。回傳格式需包含：{format}",
+    "helperCodeHint": "點擊後產生一次性握手連結（5 分鐘內有效、只能使用一次），不再包含長期登入憑證。",
+    "jsConsentStale": "腳本內容已變更（或來自匯入/同步），在本機重新同意後才會執行。同意僅保存在本設備。"
   },
   "networkIndicator": {
     "online": "線上",
@@ -1372,7 +1374,9 @@
     "restoreView": "恢復預設檢視",
     "scaleToFit": "縮放適應視窗",
     "openExternal": "在新視窗開啟 (解決顯示異常)",
-    "mixedContent": "⚠️ 偵測到混合內容 (HTTPS引用HTTP)"
+    "mixedContent": "⚠️ 偵測到混合內容 (HTTPS引用HTTP)",
+    "allowSameOrigin": "同源相容模式（預設關）",
+    "allowSameOriginRisk": "僅當內嵌服務依賴同源登入態、嚴格隔離下無法使用時才開啟。開啟後該頁面可存取本站頁面與登入態，惡意或被攻陷的內嵌頁可能竊取資料；只對完全信任的地址開啟。"
   },
   "musicWidget": {
     "tabLyrics": "歌詞",

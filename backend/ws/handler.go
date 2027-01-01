@@ -3,6 +3,7 @@ package ws
 import (
 	"context"
 	"encoding/json"
+	"flatnasgo-backend/middleware"
 	"log"
 	"net/http"
 	"net/url"
@@ -11,8 +12,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/gorilla/websocket"
 	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 )
 
 const (
@@ -44,7 +45,15 @@ func WSHandler(manager *WSManager) gin.HandlerFunc {
 		},
 	}
 	return func(c *gin.Context) {
-		// 升级连接（不验证 token，鉴权在 readPump 中完成）
+		// 批次 B：握手 cookie 预授权。浏览器 WS 升级自动带同源 cookie，
+		// 前端不再需要在 auth 消息里发明文 token。无 cookie 时回落到
+		// readPump 的 auth 消息 token 校验（旧前端过渡）。
+		cookieUsername := ""
+		if ck, err := c.Cookie(middleware.AuthCookieName); err == nil && ck != "" {
+			if username, ok := validateJWT(ck); ok {
+				cookieUsername = username
+			}
+		}
 		conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 		if err != nil {
 			log.Printf("ws: upgrade failed: %v", err)
@@ -58,7 +67,8 @@ func WSHandler(manager *WSManager) gin.HandlerFunc {
 			remoteAddr: c.ClientIP(),
 			ctx:        ctx,
 			cancel:     cancel,
-			authorized: false,
+			authorized: cookieUsername != "",
+			username:   cookieUsername,
 		}
 
 		manager.Register(client)
@@ -85,6 +95,24 @@ func readPump(client *Client, manager *WSManager) {
 
 	authDone := make(chan struct{})
 	go func() {
+		// cookie 预授权：直接回 auth_success，不等 auth 消息。
+		// 前端随后发的空 auth 消息在正常循环中按未知类型丢弃。
+		if client.authorized {
+			ackMsg, _ := json.Marshal(map[string]interface{}{
+				"type": "auth_success",
+				"payload": map[string]string{
+					"sessionID": client.sessionID,
+					"username":  client.username,
+				},
+			})
+			client.mu.Lock()
+			_ = client.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			_ = client.conn.WriteMessage(websocket.TextMessage, ackMsg)
+			client.mu.Unlock()
+			log.Printf("ws: authorized %s as %s via cookie (remote: %s)", client.sessionID, client.username, client.remoteAddr)
+			close(authDone)
+			return
+		}
 		for {
 			select {
 			case <-authCtx.Done():

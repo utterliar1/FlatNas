@@ -29,6 +29,7 @@ export const useMainStore = defineStore("main", () => {
   const deleteUser = auth.deleteUser;
   const uploadLicense = auth.uploadLicense;
   const getHeaders = auth.getHeaders;
+  const getCsrfHeaders = auth.getCsrfHeaders;
 
   // ---- Config ----
   const appConfig = computed(() => configStore.appConfig);
@@ -284,6 +285,7 @@ export const useMainStore = defineStore("main", () => {
     deleteUser,
     uploadLicense,
     getHeaders,
+    getCsrfHeaders,
     // Config
     appConfig,
     systemConfig,

@@ -33,13 +33,7 @@ export const useCacheStore = defineStore("cache", () => {
   let isLoadingSnapshot = false;
   const serverSnapshotRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const getHeaders = (): Record<string, string> => {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (auth.token) {
-      headers["Authorization"] = `Bearer ${auth.token}`;
-    }
-    return headers;
-  };
+  const getHeaders = (): Record<string, string> => auth.getHeaders();
 
   const saveToCache = (data: Record<string, unknown>) => {
     try {
